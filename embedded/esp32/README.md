@@ -3,8 +3,9 @@
 Trilha Sistemas Embarcados. Contrato e papel do módulo: `ARCHITECTURE.md`, seção 8.
 
 O módulo fica associado a **um local** da solução, identificado pelo `local_id` (texto de
-bairro + logradouro normalizado, `ARCHITECTURE.md` seção 3.1). Ele não usa GPS nem
-coordenadas e não emite alerta: só mede e publica. O modelo de risco agrega essas passagens
+bairro + logradouro normalizado, `ARCHITECTURE.md` seção 3.1). Ele não tem GPS: publica as
+coordenadas fixas do local onde está instalado, só porque o contrato exige `lat`/`lon`, e não
+emite alerta: só mede e publica. O modelo de risco agrega essas passagens
 por local × trimestre como features de telemetria (seção 3.3).
 
 O módulo:
@@ -23,7 +24,9 @@ Tópico `viario/telemetria`, JSON, uma mensagem por passagem:
 ```json
 {
   "device_id": "bancada-01",
-  "local_id": "3f2a9c1b7e04",
+  "local_id": "7c0fbb1fe74c",
+  "lat": -8.1065,
+  "lon": -34.9105,
   "timestamp": "2026-11-16T14:03:22Z",
   "velocidade_kmh": 47.5,
   "frenagem_brusca": false
@@ -34,6 +37,8 @@ Tópico `viario/telemetria`, JSON, uma mensagem por passagem:
 |---|---|---|
 | `device_id` | texto | `DEVICE_ID` em `secrets.h` |
 | `local_id` | texto, 12 caracteres hex | `LOCAL_ID` em `secrets.h`, copiado da tabela `dim_local` |
+| `lat` | número, graus decimais | `LOCAL_LAT` em `secrets.h`, coordenada fixa e aproximada do local |
+| `lon` | número, graus decimais | `LOCAL_LON` em `secrets.h`, coordenada fixa e aproximada do local |
 | `timestamp` | ISO 8601 em UTC | relógio sincronizado por NTP ao conectar no Wi-Fi |
 | `velocidade_kmh` | número | CAN/OBD-II ou potenciômetro |
 | `frenagem_brusca` | booleano | queda de velocidade acima do limiar entre leituras |

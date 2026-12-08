@@ -222,9 +222,11 @@ Ao fim do experimento 3, registrar o melhor no Model Registry como `risco-viario
 
 | Tópico | Quem publica | Payload |
 |---|---|---|
-| `viario/telemetria` | ESP32 / simulador | `{"device_id","local_id","timestamp","velocidade_kmh","frenagem_brusca":bool}` |
+| `viario/telemetria` | ESP32 / simulador | `{"device_id","local_id","lat","lon","timestamp","velocidade_kmh","frenagem_brusca":bool}` |
 | `viario/modelo/versao` | DAG de scoring | `{"versao","run_id","gerado_em","n_locais"}` |
 | `viario/status/<servico>` | cada serviço | `{"servico","status","timestamp"}` |
+
+Em `viario/telemetria`, todos os campos são obrigatórios: o ingestor (`src/ingestao/telemetria.py`, função `validar`) descarta a mensagem que não tiver algum deles. `lat` e `lon` são a posição da passagem (no simulador, o ponto da rota com ruído; no ESP32 de bancada, as coordenadas fixas do local), aproximadas e não geocodificadas; quem identifica o local é o `local_id`. O `timestamp` é ISO 8601 com fuso (UTC), e `frenagem_brusca` é booleano JSON.
 
 ### 8.3 Persistência
 
