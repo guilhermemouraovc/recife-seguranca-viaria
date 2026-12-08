@@ -156,7 +156,7 @@ Todas calculadas **apenas com dados até o trimestre da linha**. O alvo é o tri
 |---|---|
 | **Holdout temporal** | Treino: 2021Q1 a 2022Q4. Validação: 2023. Teste: 2024 (2024Q4 não tem alvo; é a linha de scoring). É a divisão principal, porque o problema é de previsão no tempo |
 | **Validação cruzada temporal** | Janela crescente **sobre a lista ordenada de trimestres** do treino, e não sobre as linhas (`src/modelagem/validacao.py`, `folds_temporais`): o fold *i* treina nos trimestres anteriores e valida no trimestre seguinte inteiro, com no mínimo 4 trimestres de treino (4 folds). Nenhum trimestre fica dos dois lados. É a validação cruzada principal, usada para comparar modelos e rodar o Optuna. O `TimeSeriesSplit` não é usado porque corta por posição de linha (seção 17.3) |
-| **k-fold estratificado (só comparação)** | `StratifiedKFold(n_splits=5)` rodado uma vez, nos mesmos modelos, **só para mostrar o vazamento**: em dados de painel (o mesmo local em vários trimestres) ele mistura passado e futuro entre os folds e infla as métricas. A diferença entre as duas validações vai para o notebook e para o relatório. Nunca é usado para escolher modelo ou hiperparâmetro |
+| **k-fold estratificado (só comparação)** | `StratifiedKFold(n_splits=5)` rodado uma vez, nos mesmos modelos, **só como contraste** (métricas `cv_estratificado_*` no MLflow). Em dados de painel (o mesmo local em vários trimestres), o embaralhamento mistura passado e futuro entre os folds, o que abre risco de vazamento temporal e não reproduz o uso real, em que o modelo sempre prevê o futuro. Por isso nunca é usado para escolher modelo ou hiperparâmetro. O contraste não mostrou inflação: o PR-AUC do k-fold ficou abaixo do temporal (0,578 contra 0,597 em `y_vitima`), com a mesma queda na heurística de recorrência, que não treina; a diferença vem da prevalência (14,9% nas linhas misturadas de 2021–2022 contra 15,6% nos folds de 2022). Detalhes no `notebooks/02_preparacao_features.ipynb` |
 | **Leave-One-Out** | Não se aplica: a base tem dezenas de milhares de linhas e LOO seria inviável. **Registrar essa justificativa no notebook e no relatório** — a especificação pede "quando aplicável" |
 | **Overfitting / underfitting** | `learning_curve` e comparação treino × validação por modelo |
 | **Estabilidade** | Desvio padrão das métricas entre os folds, reportado junto da média |
@@ -222,9 +222,11 @@ Ao fim do experimento 3, registrar o melhor no Model Registry como `risco-viario
 
 | Tópico | Quem publica | Payload |
 |---|---|---|
-| `viario/telemetria` | ESP32 / simulador | `{"device_id","local_id","timestamp","velocidade_kmh","frenagem_brusca":bool}` |
+| `viario/telemetria` | ESP32 / simulador | `{"device_id","local_id","lat","lon","timestamp","velocidade_kmh","frenagem_brusca":bool}` |
 | `viario/modelo/versao` | DAG de scoring | `{"versao","run_id","gerado_em","n_locais"}` |
 | `viario/status/<servico>` | cada serviço | `{"servico","status","timestamp"}` |
+
+Em `viario/telemetria`, todos os campos são obrigatórios: o ingestor (`src/ingestao/telemetria.py`, função `validar`) descarta a mensagem que não tiver algum deles. `lat` e `lon` são a posição da passagem (no simulador, o ponto da rota com ruído; no ESP32 de bancada, as coordenadas fixas do local), aproximadas e não geocodificadas; quem identifica o local é o `local_id`. O `timestamp` é ISO 8601 com fuso (UTC), e `frenagem_brusca` é booleano JSON.
 
 ### 8.3 Persistência
 

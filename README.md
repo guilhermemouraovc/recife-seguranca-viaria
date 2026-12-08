@@ -44,7 +44,9 @@ Tudo abaixo roda hoje e sobe com `docker compose up`:
   e 0,648 da heurística. Os números do treino oficial estão em `reports/resultados/`.
 - **3 DAGs no Airflow 3** (`dags/`): `dag_ingestao_preparo`, `dag_treino` e `dag_scoring`.
 - **Embarcado**: simulador do módulo veicular publicando em `viario/telemetria` (MQTT) e ingestor
-  gravando a telemetria no Postgres (`embedded/`, `src/ingestao/telemetria.py`).
+  gravando a telemetria no Postgres (`embedded/`, `src/ingestao/telemetria.py`). O sketch do
+  módulo ESP32, com o mesmo payload, está em `embedded/esp32/antecipa_modulo/` (opcional na
+  demonstração).
 - **API FastAPI** (`api/`), com OpenAPI em `/docs`, e **dashboard Streamlit** (`app/`), com 5 abas.
 
 ## Como executar
@@ -194,9 +196,9 @@ A lista completa sai no README gerado em `data/processed/sinistros/`.
 ├── app/                     # dashboard Streamlit
 ├── embedded/
 │   ├── simulador/           # módulo veicular simulado (publica em viario/telemetria)
-│   └── esp32/               # README do módulo ESP32 (payload MQTT com local_id)
+│   └── esp32/               # sketch Arduino do módulo ESP32 (antecipa_modulo/) e README com payload e ligações
 ├── tests/                   # pytest
-├── reports/                 # figuras/ (EDA, modelos e sistema) e resultados/ do treino oficial
+├── reports/                 # relatório final em PDF (SBC), figuras/ (EDA, modelos e sistema), experimentos/ e resultados/
 ├── data/                    # raw/ e processed/ fora do git; manifest.jsonl versionado
 ├── legado/mvp-geocodificado/ # MVP anterior (Nominatim + PostGIS), fora da solução atual
 └── legado/projeto6/         # docs/ e pesquisa-qualitativa/ do Projeto 6
