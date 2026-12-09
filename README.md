@@ -144,6 +144,12 @@ O `fetch_datasets` aceita `--force` para baixar de novo mesmo o que não mudou.
 | `jupyter` | `docker/jupyter/Dockerfile` | `8888` (`JUPYTER_PORT`) | JupyterLab para `notebooks/` (profile `dev`, não sobe no `up`) |
 | `tooling` | `docker/python/Dockerfile` | nenhuma | pipeline à mão e testes via `docker compose run --rm` (profile `tooling`, não sobe no `up`) |
 
+Todas as portas são publicadas só em `127.0.0.1`: os serviços não têm autenticação forte e não
+devem ficar expostos na rede (na faculdade, por exemplo). A exceção é o MQTT, cuja interface vem de
+`MQTT_BIND` no `.env`: `127.0.0.1` por padrão e `0.0.0.0` para aceitar o ESP32 físico pela rede
+Wi-Fi (o broker continua exigindo usuário e senha; veja `embedded/esp32/README.md`). Os logs de
+todos os serviços têm rotação (3 arquivos de 10 MB por container).
+
 Dentro da rede do compose, os serviços se acham pelo nome: `postgres:5432`, `mosquitto:1883`,
 `http://mlflow:5000`, `http://api:8000`, `http://airflow-api-server:8080`.
 
