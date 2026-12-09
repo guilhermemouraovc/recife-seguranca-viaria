@@ -4,11 +4,16 @@ Lê dim_local, features, scores e indicadores_ano do Postgres e os modelos @cham
 O modelo é carregado na subida e, no máximo a cada INTERVALO_S, as rotas que o usam reconferem o
 @champion no registry e recarregam se a versão mudou. Se ainda não houver campeão registrado, a API
 sobe mesmo assim, /health mostra o motivo e essas rotas respondem 503 até ele existir.
+
+GET /cobertura (simulador do dashboard) pontua com o @champion as linhas de teste de 2024 da tabela
+features e devolve recall@k, precisão@k e o teto para cada k; o cálculo fica em cache por versão.
 """
 import os
 import time
 from contextlib import asynccontextmanager
+from typing import Literal
 
+import numpy as np
 import pandas as pd
 import requests
 from fastapi import FastAPI, HTTPException, Query
@@ -16,14 +21,20 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from src.modelagem import scoring
+from src.modelagem.validacao import PERIODOS, split_temporal
 
 MLFLOW = os.environ.get("MLFLOW_TRACKING_URI", "http://mlflow:5000")
 FEATURES_PRINCIPAIS = ["acidentes_4t", "acidentes_vitima_4t", "rel_acidentes_vitima_4t", "acidentes_fatal_4t",
                        "trimestres_desde_acidente_vitima", "trimestres_consecutivos_com_acidente",
                        "acidentes_bairro_1t", "velocidade_max_via", "media_pedestre", "media_moto"]
 INTERVALO_S = 60  # no máximo uma consulta ao registry por minuto, mesmo com o MLflow fora
+# /cobertura devolve todos os k até aqui e, depois, só os marcos de PASSO_MARCOS em PASSO_MARCOS.
+K_DETALHADO, PASSO_MARCOS = 500, 50
 # carregado = (campeoes, modelos), trocado de uma vez: nenhuma rota vê a versão de um e o modelo de outro.
 estado: dict = {"carregado": None, "erro": "modelo ainda não carregado", "conferido_em": float("-inf")}
+# Curva de cobertura por (alvo, versão do modelo): o teste de 2024 não muda, então só um @champion novo
+# obriga a recalcular.
+cache_cobertura: dict[tuple[str, str], "Cobertura"] = {}
 
 
 # ---------- acesso a dados (os testes substituem estas funções) ----------
@@ -166,6 +177,31 @@ class Metricas(BaseModel):
     metricas: dict[str, float]
 
 
+class PontoCobertura(BaseModel):
+    k: int
+    locais_com_acidente: float  # média por trimestre: dos k primeiros, quantos tiveram acidente
+    recall: float               # recall@k: locais_com_acidente ÷ locais com acidente no trimestre
+    precisao: float             # precisão@k: locais_com_acidente ÷ k
+    teto_recall: float          # recall@k de um ranking perfeito: min(k, positivos) ÷ positivos
+
+
+class TrimestreTeste(BaseModel):
+    trimestre: str
+    locais: int
+    locais_com_acidente: int
+
+
+class Cobertura(BaseModel):
+    alvo: str
+    versao_modelo: str
+    periodo_teste: str
+    trimestres: list[TrimestreTeste]
+    locais_por_trimestre: int
+    locais_com_acidente_por_trimestre: float
+    prevalencia: float
+    pontos: list[PontoCobertura]
+
+
 class Indicador(BaseModel):
     ano: int
     acidentes: int
@@ -188,6 +224,63 @@ def _local(posicao: int, linha: pd.Series) -> Local:
                  score_atropelamento=None if pd.isna(linha.get("score_atropelamento")) else float(linha["score_atropelamento"]),
                  risco_alto=bool(linha["risco_alto"]), trimestre_base=linha["trimestre_base"],
                  trimestre_alvo=linha["trimestre_alvo"])
+
+
+# ---------- cobertura da vistoria (GET /cobertura) ----------
+
+def _ks(n_locais: int) -> list[int]:
+    """k = 1..K_DETALHADO e, depois, os marcos de PASSO_MARCOS em PASSO_MARCOS até o total de locais."""
+    detalhados = range(1, min(K_DETALHADO, n_locais) + 1)
+    marcos = range(K_DETALHADO + PASSO_MARCOS, n_locais, PASSO_MARCOS)
+    return sorted({*detalhados, *marcos, n_locais})
+
+
+def curva_cobertura(y: pd.Series, score, trimestre: pd.Series, ks: list[int]) -> list[PontoCobertura]:
+    """Recall@k, precisão@k e teto para cada k, com a mesma definição de src/modelagem/metricas.no_topo:
+    em cada trimestre, os k locais de maior score; média entre os trimestres; trimestre sem positivo
+    fica fora do recall e do teto. Ordem estável no empate, como o nlargest(keep="first") do no_topo."""
+    df = pd.DataFrame({"y": np.asarray(y, dtype=int), "score": np.asarray(score, dtype=float),
+                       "tri": np.asarray(trimestre)})
+    ks_arr = np.asarray(ks)
+    acertos, recalls, precisoes, tetos = [], [], [], []
+    for _, g in df.groupby("tri", sort=True):
+        ordenado = g["y"].to_numpy()[np.argsort(-g["score"].to_numpy(), kind="stable")]
+        acumulado = np.concatenate([[0], np.cumsum(ordenado)])
+        no_topo = np.minimum(ks_arr, len(g))
+        a = acumulado[no_topo]
+        acertos.append(a)
+        precisoes.append(a / no_topo)
+        positivos = int(ordenado.sum())
+        if positivos:
+            recalls.append(a / positivos)
+            tetos.append(np.minimum(ks_arr, positivos) / positivos)
+    medias = [np.mean(v, axis=0) if v else np.zeros(len(ks)) for v in (acertos, recalls, precisoes, tetos)]
+    return [PontoCobertura(k=int(k), locais_com_acidente=float(a), recall=float(r), precisao=float(p),
+                           teto_recall=float(t)) for k, a, r, p, t in zip(ks, *medias)]
+
+
+def _calcular_cobertura(alvo: str, campeoes: dict, modelos: dict) -> Cobertura:
+    ini, fim = PERIODOS["teste"]
+    try:
+        linhas = consultar("SELECT * FROM features WHERE trimestre BETWEEN :ini AND :fim", ini=ini, fim=fim)
+    except Exception as erro:
+        raise HTTPException(503, "tabela features indisponível; rode a dag_ingestao_preparo") from erro
+    # Mesmo recorte do treino: só linhas com alvo conhecido (2024Q4 sai), na ordem (trimestre, local_id).
+    teste = split_temporal(linhas, alvo)["teste"]
+    if teste.empty:
+        raise HTTPException(503, f"não há linhas de teste ({ini}–{fim}) com {alvo} na tabela features")
+    score = modelos[alvo].predict_proba(scoring.matriz(teste))[:, 1]
+    y = teste[alvo].astype(int)
+    por_tri = teste.groupby("trimestre")[alvo].agg(["size", "sum"])
+    return Cobertura(
+        alvo=alvo, versao_modelo=str(campeoes[alvo]["versao"]),
+        periodo_teste=f"{por_tri.index.min()}–{por_tri.index.max()}",
+        trimestres=[TrimestreTeste(trimestre=t, locais=int(r["size"]), locais_com_acidente=int(r["sum"]))
+                    for t, r in por_tri.iterrows()],
+        locais_por_trimestre=int(por_tri["size"].max()),
+        locais_com_acidente_por_trimestre=float(por_tri["sum"].mean()),
+        prevalencia=float(y.mean()),
+        pontos=curva_cobertura(y, score, teste["trimestre"], _ks(int(por_tri["size"].max()))))
 
 
 # ---------- rotas ----------
@@ -271,6 +364,22 @@ def modelo() -> list[ModeloInfo]:
     campeoes, _ = _exigir_modelo()
     return [ModeloInfo(alvo=alvo, nome=c["nome"], versao=str(c["versao"]), run_id=c["run_id"], modelo=c["modelo"],
                        limiar=c["limiar"], treinado_em=c["treinado_em"]) for alvo, c in campeoes.items()]
+
+
+@app.get("/cobertura", response_model=Cobertura)
+def cobertura(alvo: Literal["y_vitima", "y_atropelamento"] = Query(
+        "y_vitima", description="y_vitima (acidente com vítima) ou y_atropelamento")) -> Cobertura:
+    """Quantos locais com acidente a vistoria dos k primeiros do ranking teria coberto no teste de 2024
+    (2024Q1–Q3, o mesmo do relatório), para k de 1 a 500 e marcos de 50 em 50 até o total de locais.
+    Usa o @champion em uso e as features e rótulos de teste da tabela features; calculada uma vez por
+    versão do modelo."""
+    campeoes, modelos = _exigir_modelo()
+    if alvo not in modelos:
+        raise HTTPException(503, f"não há modelo @champion para {alvo}; rode a dag_treino")
+    chave = (alvo, str(campeoes[alvo]["versao"]))
+    if chave not in cache_cobertura:
+        cache_cobertura[chave] = _calcular_cobertura(alvo, campeoes, modelos)
+    return cache_cobertura[chave]
 
 
 @app.get("/indicadores", response_model=list[Indicador])

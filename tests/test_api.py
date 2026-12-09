@@ -1,5 +1,9 @@
 """Tests for api/main.py with TestClient. Banco e MLflow são substituídos por dados falsos, então
-estes testes rodam sem os serviços de pé (docker compose run --rm api pytest)."""
+estes testes rodam sem os serviços de pé (docker compose run --rm api pytest). Os da classe
+TestCoberturaNaSolucao falam com a API de verdade e são pulados quando ela não responde (CI)."""
+import os
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,6 +11,7 @@ from fastapi.testclient import TestClient
 
 import api.main as api
 from src.modelagem import scoring
+from src.modelagem.metricas import no_topo
 
 CAMPEOES = {
     "y_vitima": {"nome": "risco-viario", "versao": "3", "run_id": "r1", "modelo": "random_forest",
@@ -48,8 +53,9 @@ def _consultar(sql: str, **params) -> pd.DataFrame:
 
 @pytest.fixture(autouse=True)
 def estado_limpo(monkeypatch):
-    """Cada teste sobe a API do zero: o modelo carregado num teste não vaza para o seguinte."""
+    """Cada teste sobe a API do zero: o modelo e a curva de cobertura de um teste não vazam para o seguinte."""
     monkeypatch.setattr(api, "estado", {**api.estado, "carregado": None, "conferido_em": float("-inf")})
+    monkeypatch.setattr(api, "cache_cobertura", {})
 
 
 @pytest.fixture
@@ -150,3 +156,149 @@ def test_sem_modelo_a_api_sobe_e_responde_503(monkeypatch):
         assert c.post("/score", json={"local_id": "aaaaaaaaaaaa"}).status_code == 503
         assert c.get("/modelo").status_code == 503
     assert len(tentativas) == 1  # só a da subida: dentro do intervalo o 503 sai sem chamar o MLflow
+
+
+# ---------- GET /cobertura ----------
+
+def _teste_sintetico(semente: int = 0) -> pd.DataFrame:
+    """Painel com 3 trimestres de teste, 2024Q4 sem alvo (sai do teste) e scores com empates."""
+    rng = np.random.default_rng(semente)
+    linhas = []
+    for tri in ["2024Q1", "2024Q2", "2024Q3", "2024Q4"]:
+        for i in range(40):
+            linhas.append({"local_id": f"{i:012x}", "trimestre": tri, "s": float(rng.integers(0, 6)),
+                           "y_vitima": np.nan if tri == "2024Q4" else float(rng.random() < .3),
+                           "y_atropelamento": np.nan if tri == "2024Q4" else float(rng.random() < .05)})
+    return pd.DataFrame(linhas)
+
+
+class ModeloPelaColuna:
+    """Devolve a coluna s como score: o ranking fica conhecido e com empates."""
+    chamadas = 0
+
+    def predict_proba(self, X):
+        ModeloPelaColuna.chamadas += 1
+        return np.column_stack([1 - X["s"] / 10, X["s"] / 10])
+
+
+@pytest.fixture
+def cliente_cobertura(cliente, monkeypatch):
+    teste = _teste_sintetico()
+
+    def consultar(sql: str, **params):
+        if "FROM features WHERE trimestre BETWEEN" in sql:
+            return teste[teste["trimestre"].between(params["ini"], params["fim"])]
+        return _consultar(sql, **params)
+
+    monkeypatch.setattr(api, "consultar", consultar)
+    monkeypatch.setattr(scoring, "carregar_modelos", lambda c: {"y_vitima": ModeloPelaColuna(),
+                                                                "y_atropelamento": ModeloPelaColuna()})
+    monkeypatch.setitem(api.estado, "carregado", None)  # a subida do cliente já carregou o ModeloFalso
+    monkeypatch.setitem(api.estado, "conferido_em", float("-inf"))
+    ModeloPelaColuna.chamadas = 0
+    return cliente, teste
+
+
+@pytest.mark.parametrize("alvo", ["y_vitima", "y_atropelamento"])
+def test_cobertura_bate_com_o_recall_at_k_do_treino(cliente_cobertura, alvo):
+    """Mesma definição do no_topo (metricas.py), inclusive com empates no corte."""
+    cliente, teste = cliente_cobertura
+    r = cliente.get("/cobertura", params={"alvo": alvo})
+    assert r.status_code == 200
+    d = r.json()
+    rotulado = teste.dropna(subset=[alvo]).sort_values(["trimestre", "local_id"], kind="stable")
+    assert d["periodo_teste"] == "2024Q1–2024Q3" and len(d["trimestres"]) == 3
+    assert d["prevalencia"] == pytest.approx(rotulado[alvo].mean())
+    assert d["locais_por_trimestre"] == 40
+    pontos = {p["k"]: p for p in d["pontos"]}
+    assert sorted(pontos) == list(range(1, 41))  # menos de 500 locais: todos os k
+    for k in (1, 5, 10, 20, 40):
+        recall, precisao = no_topo(rotulado[alvo].astype(int), rotulado["s"].to_numpy() / 10,
+                                   rotulado["trimestre"], k)
+        assert pontos[k]["recall"] == pytest.approx(recall) and pontos[k]["precisao"] == pytest.approx(precisao)
+        assert pontos[k]["recall"] <= pontos[k]["teto_recall"] <= 1
+    assert pontos[40]["recall"] == pytest.approx(1.0) and pontos[40]["teto_recall"] == pytest.approx(1.0)
+
+
+def test_cobertura_locais_e_teto(cliente_cobertura):
+    cliente, teste = cliente_cobertura
+    d = cliente.get("/cobertura").json()  # padrão: y_vitima
+    positivos = teste[teste["trimestre"] < "2024Q4"].groupby("trimestre")["y_vitima"].sum()
+    assert [t["locais_com_acidente"] for t in d["trimestres"]] == positivos.astype(int).tolist()
+    assert d["locais_com_acidente_por_trimestre"] == pytest.approx(positivos.mean())
+    p5 = next(p for p in d["pontos"] if p["k"] == 5)
+    assert p5["teto_recall"] == pytest.approx(np.mean([min(5, n) / n for n in positivos]))
+    assert p5["locais_com_acidente"] == pytest.approx(p5["precisao"] * 5)
+
+
+def test_cobertura_calcula_uma_vez_por_versao(cliente_cobertura, monkeypatch):
+    cliente, _ = cliente_cobertura
+    cliente.get("/cobertura")
+    cliente.get("/cobertura")
+    assert ModeloPelaColuna.chamadas == 1  # segunda chamada vem do cache
+    novos = {alvo: {**c, "versao": "9"} for alvo, c in CAMPEOES.items()}
+    monkeypatch.setattr(scoring, "modelos_campeoes", lambda: novos)
+    monkeypatch.setitem(api.estado, "conferido_em", float("-inf"))
+    assert cliente.get("/cobertura").json()["versao_modelo"] == "9"
+    assert ModeloPelaColuna.chamadas == 2  # @champion novo: recalcula
+
+
+def test_cobertura_marcos_depois_de_500():
+    ks = api._ks(1673)
+    assert ks[:500] == list(range(1, 501))
+    assert ks[500:] == list(range(550, 1673, 50)) + [1673]
+
+
+def test_cobertura_erros(cliente_cobertura, monkeypatch):
+    cliente, _ = cliente_cobertura
+    assert cliente.get("/cobertura", params={"alvo": "y_outro"}).status_code == 422
+
+    def sem_features(sql: str, **params):
+        if "FROM features" in sql:
+            raise RuntimeError('relation "features" does not exist')
+        return _consultar(sql, **params)
+
+    monkeypatch.setattr(api, "consultar", sem_features)
+    assert cliente.get("/cobertura").status_code == 503
+
+
+def test_cobertura_sem_modelo_responde_503(monkeypatch):
+    monkeypatch.setattr(api, "consultar", _consultar)
+    monkeypatch.setattr(api, "mlflow_ok", lambda: False)
+    monkeypatch.setattr(scoring, "modelos_campeoes", lambda: (_ for _ in ()).throw(RuntimeError("sem registro")))
+    with TestClient(api.app) as c:
+        assert c.get("/cobertura").status_code == 503
+
+
+# ---------- contra a solução no ar (pulados se a API não responde) ----------
+
+API_URL = os.environ.get("API_URL", "http://api:8000")
+RESULTADOS = Path(__file__).resolve().parents[1] / "reports" / "resultados" / "campeao.csv"
+
+
+def _api_no_ar() -> bool:
+    import requests
+
+    try:
+        return requests.get(f"{API_URL}/health", timeout=2).ok
+    except requests.RequestException:
+        return False
+
+
+@pytest.mark.skipif(not _api_no_ar(), reason=f"API fora do ar em {API_URL} (suba com make up)")
+@pytest.mark.skipif(not RESULTADOS.exists(), reason="reports/resultados/campeao.csv não montado neste container")
+class TestCoberturaNaSolucao:
+    """A /cobertura em k=50 e k=100 tem de reproduzir o teste de 2024 de reports/resultados/."""
+
+    @pytest.mark.parametrize("alvo", ["y_vitima", "y_atropelamento"])
+    @pytest.mark.parametrize("k", [50, 100])
+    def test_recall_e_precisao_iguais_ao_relatorio(self, alvo, k):
+        import requests
+
+        r = requests.get(f"{API_URL}/cobertura", params={"alvo": alvo}, timeout=120)
+        if r.status_code == 503:
+            pytest.skip(f"API sem modelo ou sem features ainda: {r.json().get('detail')}")
+        ponto = next(p for p in r.json()["pontos"] if p["k"] == k)
+        esperado = pd.read_csv(RESULTADOS).set_index("alvo").loc[alvo]
+        assert ponto["recall"] == pytest.approx(esperado[f"test_recall_at_{k}"], abs=1e-4)
+        assert ponto["precisao"] == pytest.approx(esperado[f"test_precisao_at_{k}"], abs=1e-4)
