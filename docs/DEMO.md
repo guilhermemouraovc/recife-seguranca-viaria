@@ -184,7 +184,6 @@ Cada ação leva menos de 1 minuto.
 | `baixar_csvs` falha com `ReadTimeoutError` (portal de dados abertos lento) | `make train`: a ingestão recomeça e só baixa os CSVs que faltam. |
 | `registrar_campeao` falha com "task instance without a heartbeat" (computador dormiu) | `docker compose exec airflow-scheduler airflow dags trigger dag_treino` (a ingestão não precisa rodar de novo; ~35 min). |
 | Dashboard mostra "aquecendo: a API não responde" | `docker compose start api` (ou `docker compose restart api`); a tela diz o comando para conferir. |
-| `make up` falha com `dependency failed to start: container ...-mosquitto-1 exited (1)` e o log diz `Unable to open file /mosquitto/data/passwd for writing. File exists.` | `docker compose rm -sf mosquitto && make up`. Acontece quando o container do broker é recriado guardando o volume anônimo antigo. |
 | MLflow ou `airflow-init` saem com `password authentication failed` | O `.env` mudou depois de o volume do Postgres ser criado: volte as senhas antigas do `.env`. (`make reset` resolve, mas obriga a treinar de novo.) |
 | `mosquitto_sub` sem mensagens novas | `docker compose restart simulador ingestor`. |
 | `make verify` falha só na telemetria | `docker compose logs --tail 20 ingestor`; em geral, `docker compose restart ingestor`. |

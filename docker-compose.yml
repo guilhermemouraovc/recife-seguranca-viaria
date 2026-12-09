@@ -97,10 +97,13 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:?defina MQTT_PASSWORD no .env (cp .env.example .env)}
     # O arquivo de senha é gerado a cada subida a partir do .env, dentro do container (sem bind
     # mount, então sem problema de permissão no Windows), com o dono e o modo que o mosquitto exige.
+    # O rm -f vem antes porque o volume anônimo de /mosquitto/data sobrevive à recriação do container
+    # e o mosquitto_passwd -c recusa sobrescrever um arquivo existente ("File exists").
     command:
       - sh
       - -c
       - >-
+        rm -f /mosquitto/data/passwd &&
         mosquitto_passwd -c -b /mosquitto/data/passwd "$$MQTT_USER" "$$MQTT_PASSWORD" &&
         chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 0700 /mosquitto/data/passwd &&
         exec mosquitto -c /mosquitto/config/mosquitto.conf
