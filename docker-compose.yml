@@ -97,8 +97,8 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:?defina MQTT_PASSWORD no .env (cp .env.example .env)}
     # O arquivo de senha é gerado a cada subida a partir do .env, dentro do container (sem bind
     # mount, então sem problema de permissão no Windows), com o dono e o modo que o mosquitto exige.
-    # O rm -f vem antes porque o volume anônimo de /mosquitto/data sobrevive à recriação do container
-    # e o mosquitto_passwd -c recusa sobrescrever um arquivo existente ("File exists").
+    # O rm -f vem antes porque /mosquitto/data é um volume (mosquitto_data, que guarda as mensagens
+    # retidas) e o mosquitto_passwd -c recusa sobrescrever um arquivo existente ("File exists").
     command:
       - sh
       - -c
@@ -110,6 +110,7 @@ services:
     ports: ["${MQTT_BIND:-127.0.0.1}:${MQTT_PORT:-1883}:1883"]
     volumes:
       - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
     healthcheck:
       # Conecta com usuário e senha e lê um tópico $SYS retido: prova que o broker aceita login.
       test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -u \"$$MQTT_USER\" -P \"$$MQTT_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 3"]
@@ -328,5 +329,6 @@ services:
 
 volumes:
   pgdata:
+  mosquitto_data:
   mlflow_artifacts:
   airflow_logs:

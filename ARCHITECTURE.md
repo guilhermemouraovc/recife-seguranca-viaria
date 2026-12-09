@@ -328,7 +328,7 @@ Quando falta algo, um componente único de "aquecendo" diz o que falta, qual eta
 Requisitos:
 - `healthcheck` em postgres, mosquitto, mlflow, api, airflow-api-server, airflow-scheduler e airflow-dag-processor
 - `depends_on` com `condition: service_healthy`
-- volumes nomeados para dados do Postgres e artefatos do MLflow
+- volumes nomeados para dados do Postgres, artefatos do MLflow e mensagens retidas do MQTT (`mosquitto_data`)
 - credenciais e portas em `.env`, com `.env.example` versionado
 - sem portas conflitantes; cada uma documentada no README
 

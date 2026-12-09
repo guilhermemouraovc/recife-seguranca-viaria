@@ -186,9 +186,13 @@ Cada ação leva menos de 1 minuto.
 | Dashboard mostra "aquecendo: a API não responde" | `docker compose start api` (ou `docker compose restart api`); a tela diz o comando para conferir. |
 | MLflow ou `airflow-init` saem com `password authentication failed` | O `.env` mudou depois de o volume do Postgres ser criado: volte as senhas antigas do `.env`. (`make reset` resolve, mas obriga a treinar de novo.) |
 | `mosquitto_sub` sem mensagens novas | `docker compose restart simulador ingestor`. |
-| "Última atualização dos scores" com "—" no dashboard (o broker reiniciou e perdeu a mensagem retida de `viario/modelo/versao`, porque o Mosquitto roda sem persistência) | `docker compose exec airflow-scheduler airflow dags trigger dag_scoring`: em ~1 min a mensagem volta. |
 | `make verify` falha só na telemetria | `docker compose logs --tail 20 ingestor`; em geral, `docker compose restart ingestor`. |
 | Uma aba do dashboard travada ou com erro | Recarregue a página (F5); os dados ficam em cache na API. |
 | Airflow ou MLflow não abrem no navegador | `make ps`; se estiver `unhealthy`, `docker compose restart <serviço>` e siga o roteiro pela API e pelo dashboard. |
 | MLflow na porta 5000 abre o AirPlay (macOS) | Use `MLFLOW_PORT=5001` no `.env` e `docker compose up -d mlflow`. |
 | Nada sobe a tempo | Mostre as capturas em [`docs/prints/`](prints/): as três abas (`01` a `03`, a Operação também no tema escuro), a tela de aquecendo (`04`) e o `make verify` com 6 de 6 (`05`). |
+
+Nota: as mensagens retidas do MQTT (`viario/modelo/versao`, que alimenta o card "Última atualização
+dos scores", e `viario/status/<serviço>`) ficam no volume `mosquitto_data` e sobrevivem a restart e
+recriação do broker. Só depois de um `make reset` o card mostra "—" até a primeira `dag_scoring`, que
+roda sozinha na subida limpa.

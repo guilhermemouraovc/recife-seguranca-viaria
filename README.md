@@ -197,7 +197,7 @@ daltonismo no comentário do topo) e `app/style.css`.
 | Serviço | Imagem | Porta no host | Papel |
 |---|---|---|---|
 | `postgres` | `postgres:16` | `5433` (`POSTGRES_PORT`) | bancos `viario` (dados da solução), `mlflow` e `airflow`; volume nomeado `pgdata` |
-| `mosquitto` | `eclipse-mosquitto:2` | `1883` (`MQTT_PORT`) | broker MQTT; login com `MQTT_USER`/`MQTT_PASSWORD`, sem acesso anônimo |
+| `mosquitto` | `eclipse-mosquitto:2` | `1883` (`MQTT_PORT`) | broker MQTT; login com `MQTT_USER`/`MQTT_PASSWORD`, sem acesso anônimo; mensagens retidas no volume nomeado `mosquitto_data` |
 | `mlflow` | `docker/mlflow/Dockerfile` | `5000` (`MLFLOW_PORT`) | tracking server e Model Registry; artefatos no volume nomeado `mlflow_artifacts` |
 | `airflow-init` | `docker/airflow/Dockerfile` | nenhuma | migra o banco do Airflow e termina |
 | `airflow-api-server` | `docker/airflow/Dockerfile` | `8080` (`AIRFLOW_PORT`) | UI e API do Airflow 3.4.0 |
