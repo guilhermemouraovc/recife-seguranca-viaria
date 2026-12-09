@@ -1,13 +1,21 @@
-"""Dashboard Streamlit da solução (ARCHITECTURE.md, seção 11).
+"""Dashboard Streamlit da solução (ARCHITECTURE.md, seção 11), para o técnico da CTTU que decide onde
+agir no próximo trimestre.
 
-Consome a API (ranking, detalhe, métricas, modelo, indicadores) e o MQTT (telemetria, status dos
-serviços e aviso de scores novos). A aba de métricas lê os gráficos e a comparação entre modelos
-direto do MLflow; a de saúde consulta a API do Airflow para a última execução de cada DAG.
+Consome a API (ranking, detalhe, POST /score, cobertura, métricas, modelo, indicadores) e o MQTT
+(telemetria, status dos serviços e aviso de scores novos); não lê o Postgres direto. A aba "Modelo e
+cobertura" lê os gráficos e a comparação entre modelos do MLflow; a aba "Operação" consulta a API do
+Airflow para a última execução de cada DAG. Três abas:
+
+1. Onde agir: ranking com filtros, ficha do local, inferência sob demanda e a lista de vistoria;
+2. Modelo e cobertura: simulador "quantos locais a CTTU consegue vistoriar?" sobre o teste de 2024
+   (GET /cobertura) e as métricas do campeão;
+3. Operação: serviços, DAGs, modelo em uso, telemetria ao vivo e indicadores do Projeto 6.
 """
 import json
 import os
 import tempfile
 from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 
 import altair as alt
@@ -18,11 +26,29 @@ import streamlit as st
 API = os.environ.get("API_URL", "http://api:8000")
 AIRFLOW = os.environ.get("AIRFLOW_URL", "http://airflow-api-server:8080")
 DAGS = ["dag_ingestao_preparo", "dag_treino", "dag_scoring"]
+FUSO = "America/Recife"
+ALVOS = {"y_vitima": "Acidente com vítima", "y_atropelamento": "Atropelamento"}
+COLUNA_SCORE = {"y_vitima": "score_vitima", "y_atropelamento": "score_atropelamento"}
+# Rótulos das features principais que a API devolve em /locais/{local_id}.
+ATRIBUTOS = {
+    "acidentes_4t": "Acidentes nos últimos 4 trimestres",
+    "acidentes_vitima_4t": "Acidentes com vítima nos últimos 4 trimestres",
+    "rel_acidentes_vitima_4t": "Participação nos acidentes com vítima da cidade (4 trimestres)",
+    "acidentes_fatal_4t": "Acidentes fatais nos últimos 4 trimestres",
+    "trimestres_desde_acidente_vitima": "Trimestres desde o último acidente com vítima",
+    "trimestres_consecutivos_com_acidente": "Trimestres seguidos com acidente",
+    "acidentes_bairro_1t": "Acidentes no bairro no último trimestre",
+    "velocidade_max_via": "Velocidade máxima da via (km/h)",
+    "media_pedestre": "Pedestres envolvidos por acidente (média)",
+    "media_moto": "Motos envolvidas por acidente (média)",
+}
+K_PADRAO = 50
 
 st.set_page_config(page_title="Antecipa Recife", layout="wide")
+st.session_state.setdefault("k_vistoria", K_PADRAO)
 
-FUSO = "America/Recife"
 
+# ---------- acesso à API, ao MQTT, ao Airflow e ao MLflow ----------
 
 def api(caminho: str, **params):
     """GET na API; None se ela estiver fora ou responder erro (a aba mostra o aviso)."""
@@ -33,28 +59,56 @@ def api(caminho: str, **params):
         return None
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def _nomes_locais() -> dict:
+@st.cache_data(ttl=60, show_spinner=False)
+def _ranking() -> list[dict]:
     ranking = api("/locais", limit=2000)  # 2000 é o máximo da API e cobre todos os locais
     if not ranking:
         raise RuntimeError("API sem ranking")  # exceção não entra no cache: tenta de novo no próximo ciclo
-    return {r["local_id"]: f"{r['bairro']} · {r['logradouro']}" for r in ranking}
+    return ranking
+
+
+def ranking() -> list[dict] | None:
+    try:
+        return _ranking()
+    except RuntimeError:
+        return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _cobertura(alvo: str) -> dict:
+    dados = api("/cobertura", alvo=alvo)
+    if not dados:
+        raise RuntimeError("API sem cobertura")
+    return dados
+
+
+def cobertura(alvo: str) -> dict | None:
+    """Curva do simulador; muda só com um @champion novo, então o cache pode ser longo."""
+    try:
+        return _cobertura(alvo)
+    except RuntimeError:
+        return None
 
 
 def nomes_locais() -> dict:
     """local_id -> "bairro · logradouro", do ranking da API (a telemetria só traz o hash)."""
-    try:
-        return _nomes_locais()
-    except RuntimeError:
-        return {}
+    return {r["local_id"]: f"{r['bairro']} · {r['logradouro']}" for r in ranking() or []}
 
 
-def data_hora(iso: str | None) -> str:
-    """Timestamp ISO (UTC quando vem sem fuso) como 24/11/2026 15:52, no horário do Recife."""
+def data_hora(iso: str | None, formato: str = "%d/%m/%Y %H:%M") -> str:
+    """Timestamp ISO (UTC quando vem sem fuso) no horário do Recife."""
     if not iso:
         return "—"
     t = pd.Timestamp(iso)
-    return (t.tz_localize("UTC") if t.tzinfo is None else t).tz_convert(FUSO).strftime("%d/%m/%Y %H:%M")
+    return (t.tz_localize("UTC") if t.tzinfo is None else t).tz_convert(FUSO).strftime(formato)
+
+
+def pct(v: float, casas: int = 1) -> str:
+    return f"{v * 100:.{casas}f}%".replace(".", ",")
+
+
+def num(v: float, casas: int = 0) -> str:
+    return f"{v:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 @st.cache_resource
@@ -98,11 +152,11 @@ def ultimas_execucoes() -> pd.DataFrame:
             r = requests.get(f"{AIRFLOW}/api/v2/dags/{dag}/dagRuns", params={"order_by": "-start_date", "limit": 1},
                              headers={"Authorization": f"Bearer {token}"}, timeout=5).json()
             run = (r.get("dag_runs") or [{}])[0]
-            linhas.append({"DAG": dag, "estado": run.get("state", "nunca rodou"), "início": run.get("start_date"),
-                           "fim": run.get("end_date")})
+            linhas.append({"DAG": dag, "Estado": run.get("state", "nunca rodou"), "Início": data_hora(run.get("start_date")),
+                           "Fim": data_hora(run.get("end_date"))})
         return pd.DataFrame(linhas)
     except (requests.RequestException, KeyError, ValueError) as erro:
-        return pd.DataFrame([{"DAG": "—", "estado": f"Airflow indisponível ({type(erro).__name__})"}])
+        return pd.DataFrame([{"DAG": "—", "Estado": f"Airflow indisponível ({type(erro).__name__})"}])
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -115,101 +169,227 @@ def artefato(run_id: str, caminho: str) -> str:
     return mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path=caminho, dst_path=str(destino))
 
 
+def limiares() -> dict:
+    """Limiar de risco alto de cada alvo (o que maximizou o F1 na validação), de /modelo."""
+    return {m["alvo"]: m["limiar"] for m in api("/modelo") or []}
+
+
+def tabela_ranking(locais: list[dict], alvo: str) -> pd.DataFrame:
+    """Ranking ordenado pelo score do alvo, com a posição na cidade e a marca de risco alto do alvo."""
+    tabela = pd.DataFrame(locais)
+    coluna = COLUNA_SCORE[alvo]
+    if alvo != "y_vitima":  # a API marca risco_alto pelo alvo primário; aqui vale o limiar do alvo escolhido
+        limiar = limiares().get(alvo)
+        tabela["risco_alto"] = tabela[coluna] >= limiar if limiar is not None else False
+        tabela = tabela.sort_values(coluna, ascending=False, ignore_index=True)
+        tabela["posicao"] = tabela.index + 1
+    return tabela
+
+
 dados_mqtt = ouvinte_mqtt()
 st.title("Antecipa Recife")
-st.subheader("Risco viário no Recife")
-st.caption("Locais com maior risco de acidente com vítima no próximo trimestre. Dados: CTTU / Portal de Dados Abertos do Recife.")
-abas = st.tabs(["Visão geral", "Locais prioritários", "Métricas do modelo", "Telemetria", "Saúde da solução"])
+st.caption("Locais do Recife com maior risco de acidente com vítima no próximo trimestre. "
+           "Dados: CTTU / Portal de Dados Abertos do Recife.")
+abas = st.tabs(["Onde agir", "Modelo e cobertura", "Operação"])
 
-# ---------- 1. Visão geral ----------
+# ---------- 1. Onde agir ----------
 with abas[0]:
-    ranking = api("/locais", limit=2000)
-    indicadores = api("/indicadores")
-    if ranking is None or indicadores is None:
-        st.warning("A API ainda não tem scores ou indicadores: rode as DAGs de ingestão, treino e scoring.")
-    else:
-        ind = pd.DataFrame(indicadores).set_index("ano")
-        ind.index = ind.index.astype(str)  # ano como texto: o eixo mostrava "2,015"
-        aviso = dados_mqtt["modelo"] or {}
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Acidentes 2015–2024", f"{ind['acidentes'].sum():,}".replace(",", "."))
-        c2.metric("Locais monitorados", len(ranking))
-        c3.metric("Em risco alto", sum(r["risco_alto"] for r in ranking))
-        c4.metric("Última atualização dos scores", data_hora(aviso.get("gerado_em")))
-        st.caption(f"Previsão para {ranking[0]['trimestre_alvo']}, a partir dos dados até {ranking[0]['trimestre_base']}.")
-        st.subheader("Indicadores do Projeto 6 (atropelamento e usuários vulneráveis)")
-        g1, g2 = st.columns(2)
-        g1.markdown("**Atropelamentos com vítima e vítimas fatais por ano**")
-        barras = (ind[["atropelamentos_com_vitima", "vitimas_fatais"]]
-                  .rename(columns={"atropelamentos_com_vitima": "Atropelamentos com vítima", "vitimas_fatais": "Vítimas fatais"})
-                  .reset_index().melt("ano", var_name="série", value_name="valor"))
-        # Altair em vez de st.bar_chart: a legenda do st.bar_chart corta "Atropelamentos com vítima"
-        g1.altair_chart(alt.Chart(barras).mark_bar().encode(
-            x=alt.X("ano:N", title=None),
-            y=alt.Y("valor:Q", title=None, stack=True),
-            color=alt.Color("série:N", title=None, scale=alt.Scale(range=["#0068c9", "#83c9ff"]),
-                            legend=alt.Legend(orient="bottom", labelLimit=0)),
-            tooltip=["ano", "série", "valor"]), use_container_width=True)
-        g2.markdown("**Acidentes com usuário vulnerável envolvido (% dos acidentes do ano)**")
-        g2.line_chart(ind[["com_pedestre", "com_ciclista", "com_moto"]].div(ind["acidentes"], axis=0).mul(100).round(1)
-                      .rename(columns={"com_pedestre": "Pedestre", "com_ciclista": "Ciclista", "com_moto": "Moto"}))
-        st.caption("Contagens de chamados da CTTU, que podem divergir dos relatórios oficiais; 2015 só tem dados a partir de junho; "
-                   "a queda de volume a partir de 2020 é do registro, não necessariamente dos sinistros.")
-
-# ---------- 2. Locais prioritários ----------
-with abas[1]:
-    ranking = api("/locais", limit=2000)
-    if ranking is None:
+    locais = ranking()
+    if locais is None:
         st.warning("Sem ranking: rode a dag_scoring.")
     else:
-        tabela = pd.DataFrame(ranking)
-        bairro = st.selectbox("Bairro", ["(todos)"] + sorted(tabela["bairro"].dropna().unique()))
+        f1, f2 = st.columns([1, 2])
+        alvo = f1.radio("Risco de", list(ALVOS), format_func=ALVOS.get, horizontal=True, key="alvo_ranking")
+        tabela = tabela_ranking(locais, alvo)
+        bairro = f2.selectbox("Bairro", ["(todos)"] + sorted(tabela["bairro"].dropna().unique()))
         if bairro != "(todos)":
-            tabela = tabela[tabela["bairro"] == bairro]
-        st.dataframe(tabela[["posicao", "bairro", "logradouro", "score_vitima", "score_atropelamento", "risco_alto"]],
-                     hide_index=True, use_container_width=True)
-        escolhido = st.selectbox("Detalhe do local", tabela["local_id"],
-                                 format_func=lambda i: " · ".join(map(str, tabela.loc[tabela["local_id"] == i, ["bairro", "logradouro"]].iloc[0])))
-        detalhe = api(f"/locais/{escolhido}") if escolhido else None
-        if detalhe:
-            d1, d2 = st.columns([2, 1])
-            d1.markdown(f"**{detalhe['logradouro']} — {detalhe['bairro']}** ({detalhe['n_acidentes_serie']} acidentes na série)")
-            d1.line_chart(pd.DataFrame(detalhe["historico"]).set_index("trimestre"))
-            d2.markdown("**Features principais (último trimestre)**")
-            d2.dataframe(pd.Series(detalhe["features_principais"], name="valor"), use_container_width=True)
+            tabela = tabela[tabela["bairro"] == bairro].reset_index(drop=True)
+        coluna = COLUNA_SCORE[alvo]
+        st.caption(f"Previsão para {tabela['trimestre_alvo'].iloc[0] if len(tabela) else '—'}, a partir dos dados até "
+                   f"{tabela['trimestre_base'].iloc[0] if len(tabela) else '—'}. Posição no ranking da cidade inteira. "
+                   "Clique numa linha para ver a ficha do local.")
+        exibida = tabela.assign(risco=tabela["risco_alto"].map({True: "▲ alto", False: ""}))
+        selecao = st.dataframe(
+            exibida, hide_index=True, width="stretch", height=380, key="tabela_ranking",
+            on_select="rerun", selection_mode="single-row",
+            column_order=["posicao", "logradouro", "bairro", coluna, "risco"],
+            column_config={
+                "posicao": st.column_config.NumberColumn("Posição", format="%d", width="small"),
+                "logradouro": st.column_config.TextColumn("Local"),
+                "bairro": st.column_config.TextColumn("Bairro"),
+                coluna: st.column_config.ProgressColumn(
+                    "Score", min_value=0.0, max_value=1.0, format="%.3f",
+                    help="Probabilidade estimada pelo modelo para o próximo trimestre"),
+                "risco": st.column_config.TextColumn("Risco", help="Score acima do limiar escolhido na validação de 2023"),
+            })
+        linhas = selecao.selection.rows if selecao else []
+        escolhido = tabela.iloc[linhas[0]] if linhas else (tabela.iloc[0] if len(tabela) else None)
 
-# ---------- 3. Métricas do modelo ----------
-with abas[2]:
+        k = st.session_state["k_vistoria"]
+        lista = tabela.head(k)[["posicao", "local_id", "bairro", "logradouro", "score_vitima", "score_atropelamento",
+                                "risco_alto", "trimestre_alvo"]]
+        st.download_button(
+            f"Baixar lista de vistoria (CSV): {len(lista)} primeiros", lista.to_csv(index=False).encode("utf-8"),
+            file_name=f"vistoria_{alvo}_top{k}_{lista['trimestre_alvo'].iloc[0] if len(lista) else ''}.csv",
+            mime="text/csv", help="Os k primeiros do ranking acima (com o filtro de bairro), com o mesmo k do "
+                                  "simulador da aba Modelo e cobertura.")
+
+        if escolhido is not None:
+            st.divider()
+            detalhe = api(f"/locais/{escolhido['local_id']}")
+            if detalhe is None:
+                st.warning("Detalhe do local indisponível na API.")
+            else:
+                st.subheader(f"{detalhe['logradouro']} — {detalhe['bairro']}")
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("Posição no ranking", f"{int(escolhido['posicao'])}º")
+                c2.metric("Score de acidente com vítima", f"{escolhido['score_vitima']:.3f}")
+                c3.metric("Score de atropelamento", "—" if pd.isna(escolhido["score_atropelamento"])
+                          else f"{escolhido['score_atropelamento']:.3f}")
+                c4.metric("Acidentes na série (2015–2024)", num(detalhe["n_acidentes_serie"]))
+
+                d1, d2 = st.columns([3, 2])
+                with d1:
+                    st.markdown("**Histórico trimestral**")
+                    historico = pd.DataFrame(detalhe["historico"]).rename(
+                        columns={"acidentes": "Acidentes", "acidentes_vitima": "Com vítima"})
+                    if historico.empty:
+                        st.caption("Sem histórico nas features.")
+                    else:
+                        longo = historico.melt("trimestre", var_name="série", value_name="acidentes")
+                        st.altair_chart(alt.Chart(longo).mark_line(point=True).encode(
+                            x=alt.X("trimestre:N", title=None),
+                            y=alt.Y("acidentes:Q", title="acidentes"),
+                            color=alt.Color("série:N", title=None, legend=alt.Legend(orient="bottom")),
+                            tooltip=["trimestre", "série", "acidentes"]), width="stretch")
+                with d2:
+                    st.markdown("**Principais atributos (último trimestre)**")
+                    atributos = pd.DataFrame([{"Atributo": ATRIBUTOS.get(c, c), "Valor": v}
+                                              for c, v in detalhe["features_principais"].items()])
+                    st.dataframe(atributos, hide_index=True, width="stretch",
+                                 column_config={"Valor": st.column_config.NumberColumn(format="%.3g")})
+
+                passagens = [p for p in dados_mqtt["telemetria"] if p.get("local_id") == escolhido["local_id"]]
+                if passagens:
+                    st.markdown("**Telemetria do módulo neste local (nesta sessão)**")
+                    t1, t2, t3 = st.columns(3)
+                    t1.metric("Passagens", len(passagens))
+                    t2.metric("Velocidade média", f"{num(sum(p['velocidade_kmh'] for p in passagens) / len(passagens), 1)} km/h")
+                    t3.metric("Frenagens bruscas", sum(bool(p["frenagem_brusca"]) for p in passagens))
+
+                if st.button("Calcular risco agora", type="primary",
+                             help="Inferência sob demanda (POST /score) com o modelo @champion em uso"):
+                    try:
+                        r = requests.post(f"{API}/score", json={"local_id": escolhido["local_id"]}, timeout=30)
+                        st.session_state["inferencia"] = (r.json() if r.ok else {"erro": r.text},
+                                                          datetime.now(timezone.utc).isoformat())
+                    except requests.RequestException as erro:
+                        st.session_state["inferencia"] = ({"erro": str(erro)}, datetime.now(timezone.utc).isoformat())
+                resposta, quando = st.session_state.get("inferencia", (None, None))
+                if resposta and resposta.get("local_id") == escolhido["local_id"]:
+                    i1, i2, i3, i4 = st.columns(4)
+                    i1.metric("Acidente com vítima", f"{resposta['score_vitima']:.3f}",
+                              help="▲ risco alto" if resposta["risco_alto"] else None)
+                    i2.metric("Atropelamento", "—" if resposta.get("score_atropelamento") is None
+                              else f"{resposta['score_atropelamento']:.3f}")
+                    i3.metric("Versão do modelo", f"v{resposta['versao_modelo']}")
+                    i4.metric("Calculado em", data_hora(quando, "%d/%m %H:%M:%S"))
+                    st.caption(f"Features de {resposta['trimestre_base']}, previsão para {resposta['trimestre_alvo']}"
+                               + (". ▲ Risco alto." if resposta["risco_alto"] else "."))
+                elif resposta and "erro" in resposta:
+                    st.error(f"POST /score falhou: {resposta['erro']}")
+
+# ---------- 2. Modelo e cobertura ----------
+with abas[1]:
+    st.subheader("Quantos locais a CTTU consegue vistoriar?")
+    s1, s2 = st.columns([1, 2])
+    alvo_cob = s1.radio("Alvo", list(ALVOS), format_func=ALVOS.get, horizontal=True, key="alvo_cobertura")
+    k = s2.slider("Quantos locais a CTTU consegue vistoriar?", 10, 200, key="k_vistoria", label_visibility="collapsed")
+    cob = cobertura(alvo_cob)
+    if cob is None:
+        st.warning("Sem curva de cobertura: a API precisa do modelo @champion e da tabela features.")
+    else:
+        pontos = pd.DataFrame(cob["pontos"])
+        p = pontos.set_index("k").loc[k]
+        positivos = cob["locais_com_acidente_por_trimestre"]
+        evento = "acidente com vítima" if alvo_cob == "y_vitima" else "atropelamento"
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Locais com acidente cobertos", f"{num(p['locais_com_acidente'])} de {num(positivos)}",
+                  help="Média por trimestre do teste")
+        m2.metric(f"Recall@{k}", pct(p["recall"]), help="Dos locais que tiveram acidente, a fração que estava na lista")
+        m3.metric(f"Precisão@{k}", pct(p["precisao"]), help="Dos locais vistoriados, a fração que teve acidente")
+        m4.metric(f"Teto do recall@{k}", pct(p["teto_recall"]),
+                  help=f"O máximo possível com {k} vistorias: nem um ranking perfeito cobre mais que {k} locais")
+        st.markdown(
+            f"Vistoriando os **{k} primeiros**, a CTTU teria passado por **{num(p['locais_com_acidente'])} dos "
+            f"{num(positivos)} locais** que tiveram {evento} em cada trimestre do teste "
+            f"({cob['periodo_teste']}); **{pct(p['precisao'], 0)} dos vistoriados** tiveram {evento}.")
+        curva = pontos.melt("k", value_vars=["recall", "teto_recall"], var_name="série", value_name="valor")
+        curva["série"] = curva["série"].map({"recall": "Modelo (recall@k)", "teto_recall": "Teto (ranking perfeito)"})
+        base = alt.Chart(curva).encode(
+            x=alt.X("k:Q", title="locais vistoriados (k)", scale=alt.Scale(domain=[0, int(pontos["k"].max())])),
+            y=alt.Y("valor:Q", title="recall@k", axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color("série:N", title=None, legend=alt.Legend(orient="bottom")),
+            tooltip=["k", "série", alt.Tooltip("valor:Q", format=".1%")])
+        regua = alt.Chart(pd.DataFrame({"k": [k]})).mark_rule(strokeDash=[4, 4]).encode(x="k:Q")
+        st.altair_chart(base.mark_line() + regua, width="stretch")
+        st.caption(f"Teste de {cob['periodo_teste']} ({cob['locais_por_trimestre']} locais por trimestre, prevalência "
+                   f"{pct(cob['prevalencia'])}), com o modelo @champion v{cob['versao_modelo']}. Recall e precisão são "
+                   "calculados em cada trimestre e depois tirada a média, como no relatório.")
+
+    st.divider()
+    st.subheader("Métricas do campeão")
     metricas = api("/metrics")
     if metricas is None:
         st.warning("Sem modelo em produção: rode a dag_treino.")
     else:
-        for m in metricas:
+        for m in [m for m in metricas if m["alvo"] == alvo_cob]:
             v = m["metricas"]
-            st.subheader(f"{m['alvo']} — {m['nome']} v{m['versao']}")
+            st.markdown(f"**{ALVOS[m['alvo']]}** — {m['nome']} v{m['versao']}")
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("PR-AUC (teste 2024)", f"{v.get('test_pr_auc', float('nan')):.3f}",
-                      help=f"prevalência {v.get('test_prevalencia', float('nan')):.3f} = PR-AUC de um ranking aleatório")
+                      help=f"Prevalência {v.get('test_prevalencia', float('nan')):.3f} = PR-AUC de um ranking aleatório")
             c2.metric("Recall@50", f"{v.get('test_recall_at_50', float('nan')):.3f}")
             c3.metric("Recall@100", f"{v.get('test_recall_at_100', float('nan')):.3f}")
             c4.metric("ROC-AUC", f"{v.get('test_roc_auc', float('nan')):.3f}")
             imagens = st.columns(4)
-            for coluna, arquivo in zip(imagens, ["matriz_confusao.png", "curva_precisao_recall.png", "curva_roc.png",
-                                                 "comparacao_modelos.png"]):
+            for coluna_img, arquivo in zip(imagens, ["matriz_confusao.png", "curva_precisao_recall.png", "curva_roc.png",
+                                                     "comparacao_modelos.png"]):
                 try:
-                    coluna.image(artefato(m["run_id"], arquivo))
+                    coluna_img.image(artefato(m["run_id"], arquivo))
                 except Exception:
-                    coluna.caption(f"{arquivo} indisponível")
+                    coluna_img.caption(f"{arquivo} indisponível")
             try:
                 comparacao = pd.read_csv(artefato(m["run_id"], "comparacao_modelos.csv"), index_col=0)
-                st.dataframe(comparacao[["pr_auc", "recall_at_50", "recall_at_100", "roc_auc", "cv_temporal_pr_auc_mean",
-                                         "cv_estratificado_pr_auc_mean"]].astype(float).round(3), use_container_width=True)
-                st.caption("Validação 2023. cv_estratificado > cv_temporal mostra o vazamento temporal do k-fold no painel.")
+                colunas = ["pr_auc", "recall_at_50", "recall_at_100", "roc_auc", "cv_temporal_pr_auc_mean",
+                           "cv_estratificado_pr_auc_mean"]
+                comparacao = comparacao[colunas].astype(float)
+                st.dataframe(comparacao.round(3), width="stretch")
+                diferenca = (comparacao["cv_temporal_pr_auc_mean"] - comparacao["cv_estratificado_pr_auc_mean"]).mean()
+                st.caption(
+                    "Validação 2023. A escolha do modelo usa a validação cruzada temporal (cv_temporal), que treina "
+                    "sempre no passado e valida no trimestre seguinte. O k-fold estratificado (cv_estratificado) é só "
+                    f"contraste: aqui ele fica em média {num(diferenca, 3)} abaixo do temporal, pela diferença de "
+                    "prevalência entre as linhas misturadas de 2021–2022 e os trimestres de 2022 que validam os folds, "
+                    "não por vazamento (relatório, Seção 3.1; notebooks/02_preparacao_features.ipynb).")
             except Exception:
                 st.caption("Comparação entre modelos indisponível.")
 
-# ---------- 4. Telemetria ----------
-with abas[3]:
+# ---------- 3. Operação ----------
+with abas[2]:
+    st.subheader("Saúde da solução")
+    saude = api("/health")
+    st.json(saude or {"api": "fora"})
+    st.markdown("**Serviços (viario/status/#)**")
+    st.dataframe(pd.DataFrame(dados_mqtt["status"].values()) if dados_mqtt["status"]
+                 else pd.DataFrame({"servico": ["nenhum status recebido"]}), hide_index=True, width="stretch")
+    st.markdown("**Última execução de cada DAG**")
+    st.dataframe(ultimas_execucoes(), hide_index=True, width="stretch")
+    st.markdown("**Modelo em uso**")
+    st.dataframe(pd.DataFrame(api("/modelo") or []), hide_index=True, width="stretch")
+
+    st.subheader("Telemetria do módulo veicular (viario/telemetria)")
+
     @st.fragment(run_every="5s")
     def telemetria():
         passagens = pd.DataFrame(list(dados_mqtt["telemetria"]))
@@ -224,30 +404,42 @@ with abas[3]:
         por_local = por_local[[c for c in por_local.columns if c != "local_id"] + ["local_id"]]
         st.metric("Passagens recebidas nesta sessão", len(passagens))
         # Altair: o st.bar_chart corta os nomes longos (bairro · logradouro) no eixo
-        st.altair_chart(alt.Chart(por_local).mark_bar(color="#0068c9").encode(
+        st.altair_chart(alt.Chart(por_local).mark_bar().encode(
             x=alt.X("Velocidade média (km/h):Q"),
             y=alt.Y("Local:N", title=None, sort="-x", axis=alt.Axis(labelLimit=600)),
-            tooltip=["Local", "Velocidade média (km/h)", "Passagens", "Frenagens bruscas"]), use_container_width=True)
-        st.dataframe(por_local, hide_index=True, use_container_width=True)
+            tooltip=["Local", "Velocidade média (km/h)", "Passagens", "Frenagens bruscas"]), width="stretch")
+        st.dataframe(por_local, hide_index=True, width="stretch")
         recentes = passagens.tail(10).iloc[::-1].rename(columns={
             "device_id": "Dispositivo", "timestamp": "Horário", "velocidade_kmh": "Velocidade (km/h)",
             "frenagem_brusca": "Frenagem brusca"})
-        recentes["Horário"] = recentes["Horário"].map(lambda t: pd.Timestamp(t).tz_convert(FUSO).strftime("%d/%m/%Y %H:%M:%S")
-                                                      if pd.Timestamp(t).tzinfo else t)
+        recentes["Horário"] = recentes["Horário"].map(lambda t: data_hora(t, "%d/%m/%Y %H:%M:%S"))
         st.dataframe(recentes[[c for c in recentes.columns if c != "local_id"] + ["local_id"]], hide_index=True,
-                     use_container_width=True)
+                     width="stretch")
 
     telemetria()
 
-# ---------- 5. Saúde da solução ----------
-with abas[4]:
-    saude = api("/health")
-    st.subheader("API, banco e MLflow")
-    st.json(saude or {"api": "fora"})
-    st.subheader("Serviços (viario/status/#)")
-    st.dataframe(pd.DataFrame(dados_mqtt["status"].values()) if dados_mqtt["status"] else pd.DataFrame({"servico": ["nenhum status recebido"]}),
-                 hide_index=True, use_container_width=True)
-    st.subheader("Última execução de cada DAG")
-    st.dataframe(ultimas_execucoes(), hide_index=True, use_container_width=True)
-    st.subheader("Modelo em uso")
-    st.dataframe(pd.DataFrame(api("/modelo") or []), hide_index=True, use_container_width=True)
+    st.subheader("Indicadores do Projeto 6 (atropelamento e usuários vulneráveis)")
+    indicadores = api("/indicadores")
+    if indicadores is None:
+        st.warning("Sem indicadores: rode a dag_ingestao_preparo.")
+    else:
+        ind = pd.DataFrame(indicadores).set_index("ano")
+        ind.index = ind.index.astype(str)  # ano como texto: o eixo mostrava "2,015"
+        st.metric("Acidentes 2015–2024", num(ind["acidentes"].sum()))
+        g1, g2 = st.columns(2)
+        g1.markdown("**Atropelamentos com vítima e vítimas fatais por ano**")
+        barras = (ind[["vitimas_fatais", "atropelamentos_com_vitima"]]
+                  .rename(columns={"atropelamentos_com_vitima": "Atropelamentos com vítima", "vitimas_fatais": "Vítimas fatais"})
+                  .reset_index().melt("ano", var_name="série", value_name="valor"))
+        # Altair em vez de st.bar_chart: a legenda do st.bar_chart corta "Atropelamentos com vítima"
+        g1.altair_chart(alt.Chart(barras).mark_bar().encode(
+            x=alt.X("ano:N", title=None),
+            y=alt.Y("valor:Q", title=None, stack=True),
+            color=alt.Color("série:N", title=None, sort=["Vítimas fatais", "Atropelamentos com vítima"],
+                            legend=alt.Legend(orient="bottom", labelLimit=0)),
+            tooltip=["ano", "série", "valor"]), width="stretch")
+        g2.markdown("**Acidentes com usuário vulnerável envolvido (% dos acidentes do ano)**")
+        g2.line_chart(ind[["com_pedestre", "com_ciclista", "com_moto"]].div(ind["acidentes"], axis=0).mul(100).round(1)
+                      .rename(columns={"com_pedestre": "Pedestre", "com_ciclista": "Ciclista", "com_moto": "Moto"}))
+        st.caption("Contagens de chamados da CTTU, que podem divergir dos relatórios oficiais; 2015 só tem dados a partir de junho; "
+                   "a queda de volume a partir de 2020 é do registro, não necessariamente dos sinistros.")
