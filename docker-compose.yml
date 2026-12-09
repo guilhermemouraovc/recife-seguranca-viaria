@@ -252,6 +252,8 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./app:/app/app:ro
+      # Tema (cores, fonte, raio) do Streamlit: ele lê .streamlit/config.toml do diretório de trabalho (/app).
+      - ./.streamlit:/app/.streamlit:ro
     restart: unless-stopped
     depends_on:
       api:

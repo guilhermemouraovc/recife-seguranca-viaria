@@ -14,9 +14,11 @@ Airflow para a última execução de cada DAG. Três abas:
 import json
 import os
 import tempfile
+import tomllib
 from collections import deque
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
 
 import altair as alt
@@ -47,6 +49,57 @@ K_PADRAO = 50
 
 st.set_page_config(page_title="Antecipa Recife", layout="wide")
 st.session_state.setdefault("k_vistoria", K_PADRAO)
+
+
+# ---------- identidade visual: cores do .streamlit/config.toml e classes ar- do app/style.css ----------
+
+CONFIG = Path(__file__).resolve().parents[1] / ".streamlit" / "config.toml"
+ESTILO = Path(__file__).with_name("style.css")
+
+
+@st.cache_data(show_spinner=False)
+def _paletas() -> dict:
+    with CONFIG.open("rb") as f:
+        tema_cfg = tomllib.load(f).get("theme", {})
+    return {modo: tema_cfg.get(modo, {}) for modo in ("light", "dark")}
+
+
+def escuro() -> bool:
+    return getattr(st.context.theme, "type", None) == "dark"
+
+
+def tema() -> dict:
+    """Cores do tema em uso (claro ou escuro), lidas do config.toml, para os gráficos Altair."""
+    c = _paletas()["dark" if escuro() else "light"]
+    return {"azul": c["primaryColor"], "laranja": c["orangeColor"], "verde": c["greenColor"],
+            "texto": c["textColor"], "texto_2": c["grayColor"], "borda": c["borderColor"]}
+
+
+def html(corpo: str, classes: str = "") -> None:
+    """Componente próprio: envolve o HTML na classe .ar (e .ar-escuro no tema escuro) do style.css."""
+    st.html(f'<div class="ar{" ar-escuro" if escuro() else ""} {classes}">{corpo}</div>')
+
+
+def cartao(rotulo: str, valor: str, nota: str | None = None, classes: str = "") -> str:
+    nota_html = f'<span class="ar-cartao-nota">{escape(nota)}</span>' if nota else ""
+    return (f'<div class="ar-cartao {classes}"><span class="ar-cartao-rotulo">{escape(rotulo)}</span>'
+            f'<span class="ar-cartao-valor">{escape(valor)}</span>{nota_html}</div>')
+
+
+def faixa(*cartoes: str) -> None:
+    html("".join(cartoes), "ar-faixa")
+
+
+def estado_servico(nome: str, saudavel: bool, estado: str, nota: str | None = None) -> str:
+    """Cartão de estado: verde só para "saudável", e sempre com ícone e texto (nunca só a cor)."""
+    icone, classe = ("● saudável", "ar-ok") if saudavel else ("✕ " + estado, "ar-fora")
+    nota_html = f'<span class="ar-cartao-nota">{escape(nota)}</span>' if nota else ""
+    return (f'<div class="ar-cartao {"ar-servico-ok" if saudavel else "ar-servico-fora"}">'
+            f'<span class="ar-cartao-rotulo">{escape(nome)}</span>'
+            f'<span class="ar-estado {classe}">{escape(icone)}</span>{nota_html}</div>')
+
+
+st.html(ESTILO)
 
 
 # ---------- acesso à API, ao MQTT, ao Airflow e ao MLflow ----------
@@ -114,12 +167,10 @@ def diagnosticar(recurso: str) -> Falta:
 def aquecendo(falta: Falta | str) -> None:
     """O componente único das telas de "aquecendo": o que falta, a etapa que cria e o comando para conferir."""
     falta = diagnosticar(falta) if isinstance(falta, str) else falta
-    with st.container(border=True):
-        st.markdown(f"**⏳ Aquecendo: {falta.o_que}**")
-        st.markdown(f"Quem cria: {falta.etapa}")
-        if falta.detalhe:
-            st.caption(f"Detalhe: {falta.detalhe}")
-        st.code(falta.comando, language="bash")
+    detalhe = f'<p class="ar-aquecendo-detalhe">Detalhe: {escape(falta.detalhe)}</p>' if falta.detalhe else ""
+    html(f'<p class="ar-aquecendo-titulo">Aquecendo: {escape(falta.o_que)}</p>'
+         f'<p class="ar-aquecendo-etapa"><strong>Quem cria:</strong> {escape(falta.etapa)}</p>{detalhe}'
+         f'<pre class="ar-comando"><code>{escape(falta.comando)}</code></pre>', "ar-aquecendo")
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -264,21 +315,21 @@ def resumo() -> None:
         return
     em_risco = sum(r["risco_alto"] for r in locais)
     aviso = dados_mqtt["modelo"] or {}
-    frase = f"Para **{locais[0]['trimestre_alvo']}**, **{num(em_risco)} locais** estão em risco alto de acidente com vítima."
+    frase = (f"Para <strong>{escape(locais[0]['trimestre_alvo'])}</strong>, <span class=\"ar-risco\">{num(em_risco)} "
+             f"locais</span> estão em risco alto de acidente com vítima.")
     p50 = next((p for p in cob["pontos"] if p["k"] == K_PADRAO), None) if cob else None
     if p50:
-        frase += (f" Os {K_PADRAO} primeiros do ranking cobriram **{pct(p50['recall'])}** dos locais com acidente com "
-                  f"vítima no teste de {cob['periodo_teste']} ({num(p50['locais_com_acidente'])} de "
-                  f"{num(cob['locais_com_acidente_por_trimestre'])} por trimestre; o máximo possível era "
-                  f"{pct(p50['teto_recall'])}).")
-    st.markdown(frase)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Locais monitorados", num(len(locais)))
-    c2.metric("Em risco alto", num(em_risco))
-    c3.metric(f"Cobertura dos {K_PADRAO} primeiros (teste)", pct(p50["recall"]) if p50 else "—",
-              help=f"Recall@{K_PADRAO} no teste de 2024 (GET /cobertura)")
-    c4.metric("Última atualização dos scores", data_hora(aviso.get("gerado_em")),
-              help="Horário em que a dag_scoring publicou os scores (viario/modelo/versao)")
+        frase += (f" Os {K_PADRAO} primeiros do ranking cobriram <strong>{pct(p50['recall'])}</strong> dos locais com "
+                  f"acidente com vítima no teste de {escape(cob['periodo_teste'])} "
+                  f"({num(p50['locais_com_acidente'])} de {num(cob['locais_com_acidente_por_trimestre'])} por "
+                  f"trimestre; o máximo possível era {pct(p50['teto_recall'])}).")
+    html(frase, "ar-frase")
+    faixa(cartao("Locais monitorados", num(len(locais)), "locais com 3 ou mais acidentes até 2022", "ar-destaque"),
+          cartao("Em risco alto", num(em_risco), "score acima do limiar da validação", "ar-risco"),
+          cartao(f"Cobertura dos {K_PADRAO} primeiros", pct(p50["recall"]) if p50 else "—",
+                 f"recall@{K_PADRAO} no teste de 2024" if p50 else "aguardando GET /cobertura", "ar-destaque"),
+          cartao("Última atualização dos scores", data_hora(aviso.get("gerado_em")),
+                 "publicada pela dag_scoring", "ar-destaque"))
 
 
 resumo()
@@ -333,12 +384,13 @@ with abas[0]:
                 aquecendo("ranking")
             else:
                 st.subheader(f"{detalhe['logradouro']} — {detalhe['bairro']}")
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric("Posição no ranking", f"{int(escolhido['posicao'])}º")
-                c2.metric("Score de acidente com vítima", f"{escolhido['score_vitima']:.3f}")
-                c3.metric("Score de atropelamento", "—" if pd.isna(escolhido["score_atropelamento"])
-                          else f"{escolhido['score_atropelamento']:.3f}")
-                c4.metric("Acidentes na série (2015–2024)", num(detalhe["n_acidentes_serie"]))
+                risco = "ar-risco" if escolhido["risco_alto"] else "ar-destaque"
+                faixa(cartao("Posição no ranking", f"{int(escolhido['posicao'])}º",
+                             "▲ risco alto" if escolhido["risco_alto"] else "abaixo do limiar de risco alto", risco),
+                      cartao("Score de acidente com vítima", f"{escolhido['score_vitima']:.3f}", None, "ar-destaque"),
+                      cartao("Score de atropelamento", "—" if pd.isna(escolhido["score_atropelamento"])
+                             else f"{escolhido['score_atropelamento']:.3f}", None, "ar-destaque"),
+                      cartao("Acidentes na série", num(detalhe["n_acidentes_serie"]), "2015 a 2024", "ar-destaque"))
 
                 d1, d2 = st.columns([3, 2])
                 with d1:
@@ -349,10 +401,16 @@ with abas[0]:
                         st.caption("Sem histórico nas features.")
                     else:
                         longo = historico.melt("trimestre", var_name="série", value_name="acidentes")
-                        st.altair_chart(alt.Chart(longo).mark_line(point=True).encode(
+                        # Duas séries neutras: o mesmo azul, com traço diferente (config.toml, validação).
+                        series = ["Acidentes", "Com vítima"]
+                        st.altair_chart(alt.Chart(longo).mark_line(point=True, strokeWidth=2).encode(
                             x=alt.X("trimestre:N", title=None),
                             y=alt.Y("acidentes:Q", title="acidentes"),
-                            color=alt.Color("série:N", title=None, legend=alt.Legend(orient="bottom")),
+                            color=alt.Color("série:N", title=None, scale=alt.Scale(domain=series,
+                                                                                   range=[tema()["azul"]] * 2),
+                                            legend=alt.Legend(orient="bottom")),
+                            strokeDash=alt.StrokeDash("série:N", title=None, scale=alt.Scale(
+                                domain=series, range=[[1, 0], [5, 3]]), legend=alt.Legend(orient="bottom")),
                             tooltip=["trimestre", "série", "acidentes"]), width="stretch")
                 with d2:
                     st.markdown("**Principais atributos (último trimestre)**")
@@ -364,10 +422,10 @@ with abas[0]:
                 passagens = [p for p in dados_mqtt["telemetria"] if p.get("local_id") == escolhido["local_id"]]
                 if passagens:
                     st.markdown("**Telemetria do módulo neste local (nesta sessão)**")
-                    t1, t2, t3 = st.columns(3)
-                    t1.metric("Passagens", len(passagens))
-                    t2.metric("Velocidade média", f"{num(sum(p['velocidade_kmh'] for p in passagens) / len(passagens), 1)} km/h")
-                    t3.metric("Frenagens bruscas", sum(bool(p["frenagem_brusca"]) for p in passagens))
+                    faixa(cartao("Passagens", num(len(passagens))),
+                          cartao("Velocidade média",
+                                 f"{num(sum(p['velocidade_kmh'] for p in passagens) / len(passagens), 1)} km/h"),
+                          cartao("Frenagens bruscas", num(sum(bool(p["frenagem_brusca"]) for p in passagens))))
 
                 if st.button("Calcular risco agora", type="primary",
                              help="Inferência sob demanda (POST /score) com o modelo @champion em uso"):
@@ -379,13 +437,15 @@ with abas[0]:
                         st.session_state["inferencia"] = ({"erro": str(erro)}, datetime.now(timezone.utc).isoformat())
                 resposta, quando = st.session_state.get("inferencia", (None, None))
                 if resposta and resposta.get("local_id") == escolhido["local_id"]:
-                    i1, i2, i3, i4 = st.columns(4)
-                    i1.metric("Acidente com vítima", f"{resposta['score_vitima']:.3f}",
-                              help="▲ risco alto" if resposta["risco_alto"] else None)
-                    i2.metric("Atropelamento", "—" if resposta.get("score_atropelamento") is None
-                              else f"{resposta['score_atropelamento']:.3f}")
-                    i3.metric("Versão do modelo", f"v{resposta['versao_modelo']}")
-                    i4.metric("Calculado em", data_hora(quando, "%d/%m %H:%M:%S"))
+                    faixa(cartao("Acidente com vítima", f"{resposta['score_vitima']:.3f}",
+                                 "▲ risco alto" if resposta["risco_alto"] else "abaixo do limiar",
+                                 "ar-risco" if resposta["risco_alto"] else "ar-destaque"),
+                          cartao("Atropelamento", "—" if resposta.get("score_atropelamento") is None
+                                 else f"{resposta['score_atropelamento']:.3f}", None, "ar-destaque"),
+                          cartao("Versão do modelo", f"v{resposta['versao_modelo']}", "risco-viario@champion",
+                                 "ar-destaque"),
+                          cartao("Calculado em", data_hora(quando, "%d/%m %H:%M:%S"), "horário do Recife",
+                                 "ar-destaque"))
                     st.caption(f"Features de {resposta['trimestre_base']}, previsão para {resposta['trimestre_alvo']}"
                                + (". ▲ Risco alto." if resposta["risco_alto"] else "."))
                 elif resposta and "erro" in resposta:
@@ -405,26 +465,34 @@ with abas[1]:
         p = pontos.set_index("k").loc[k]
         positivos = cob["locais_com_acidente_por_trimestre"]
         evento = "acidente com vítima" if alvo_cob == "y_vitima" else "atropelamento"
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Locais com acidente cobertos", f"{num(p['locais_com_acidente'])} de {num(positivos)}",
-                  help="Média por trimestre do teste")
-        m2.metric(f"Recall@{k}", pct(p["recall"]), help="Dos locais que tiveram acidente, a fração que estava na lista")
-        m3.metric(f"Precisão@{k}", pct(p["precisao"]), help="Dos locais vistoriados, a fração que teve acidente")
-        m4.metric(f"Teto do recall@{k}", pct(p["teto_recall"]),
-                  help=f"O máximo possível com {k} vistorias: nem um ranking perfeito cobre mais que {k} locais")
+        faixa(cartao("Locais com acidente cobertos", f"{num(p['locais_com_acidente'])} de {num(positivos)}",
+                     "média por trimestre do teste", "ar-destaque"),
+              cartao(f"Recall@{k}", pct(p["recall"]), "dos locais com acidente, quantos estavam na lista",
+                     "ar-destaque"),
+              cartao(f"Precisão@{k}", pct(p["precisao"]), "dos vistoriados, quantos tiveram acidente", "ar-destaque"),
+              cartao(f"Teto do recall@{k}", pct(p["teto_recall"]), f"o máximo possível com {k} vistorias",
+                     "ar-destaque"))
         st.markdown(
             f"Vistoriando os **{k} primeiros**, a CTTU teria passado por **{num(p['locais_com_acidente'])} dos "
             f"{num(positivos)} locais** que tiveram {evento} em cada trimestre do teste "
             f"({cob['periodo_teste']}); **{pct(p['precisao'], 0)} dos vistoriados** tiveram {evento}.")
         curva = pontos.melt("k", value_vars=["recall", "teto_recall"], var_name="série", value_name="valor")
         curva["série"] = curva["série"].map({"recall": "Modelo (recall@k)", "teto_recall": "Teto (ranking perfeito)"})
+        cores = tema()
+        series = ["Modelo (recall@k)", "Teto (ranking perfeito)"]
         base = alt.Chart(curva).encode(
             x=alt.X("k:Q", title="locais vistoriados (k)", scale=alt.Scale(domain=[0, int(pontos["k"].max())])),
             y=alt.Y("valor:Q", title="recall@k", axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
-            color=alt.Color("série:N", title=None, legend=alt.Legend(orient="bottom")),
+            color=alt.Color("série:N", title=None, scale=alt.Scale(domain=series, range=[cores["azul"], cores["texto_2"]]),
+                            legend=alt.Legend(orient="bottom")),
+            strokeDash=alt.StrokeDash("série:N", title=None, scale=alt.Scale(domain=series, range=[[1, 0], [4, 4]]),
+                                      legend=alt.Legend(orient="bottom")),
             tooltip=["k", "série", alt.Tooltip("valor:Q", format=".1%")])
-        regua = alt.Chart(pd.DataFrame({"k": [k]})).mark_rule(strokeDash=[4, 4]).encode(x="k:Q")
-        st.altair_chart(base.mark_line() + regua, width="stretch")
+        regua = alt.Chart(pd.DataFrame({"k": [k], "rotulo": [f"k = {k}"]})).encode(x="k:Q")
+        st.altair_chart(base.mark_line(strokeWidth=2)
+                        + regua.mark_rule(color=cores["texto"], strokeWidth=1.5)
+                        + regua.mark_text(align="left", dx=6, dy=-6, color=cores["texto"]).encode(
+                            y=alt.value(12), text="rotulo:N"), width="stretch")
         st.caption(f"Teste de {cob['periodo_teste']} ({cob['locais_por_trimestre']} locais por trimestre, prevalência "
                    f"{pct(cob['prevalencia'])}), com o modelo @champion v{cob['versao_modelo']}. Recall e precisão são "
                    "calculados em cada trimestre e depois tirada a média, como no relatório.")
@@ -474,10 +542,16 @@ with abas[2]:
     if saude is None:
         aquecendo(FALTAS["api"])
     else:
-        st.json(saude)
+        faixa(*[estado_servico(nome, saude.get(campo) in ("ok", "carregado"), saude.get(campo) or "—")
+                for nome, campo in [("API", "api"), ("Banco (Postgres)", "banco"), ("MLflow", "mlflow"),
+                                    ("Modelo @champion", "modelo")]])
+        if saude.get("detalhe_modelo"):
+            st.caption(f"Modelo: {saude['detalhe_modelo']}")
     st.markdown("**Serviços (viario/status/#)**")
     if dados_mqtt["status"]:
-        st.dataframe(pd.DataFrame(dados_mqtt["status"].values()), hide_index=True, width="stretch")
+        faixa(*[estado_servico(s.get("servico", "?"), s.get("status") == "online", s.get("status", "?"),
+                               f"desde {data_hora(s.get('timestamp'), '%d/%m %H:%M')}")
+                for s in sorted(dados_mqtt["status"].values(), key=lambda s: s.get("servico", ""))])
     else:
         aquecendo(FALTAS["status"])
     st.markdown("**Última execução de cada DAG**")
@@ -509,7 +583,7 @@ with abas[2]:
         por_local = por_local[[c for c in por_local.columns if c != "local_id"] + ["local_id"]]
         st.metric("Passagens recebidas nesta sessão", len(passagens))
         # Altair: o st.bar_chart corta os nomes longos (bairro · logradouro) no eixo
-        st.altair_chart(alt.Chart(por_local).mark_bar().encode(
+        st.altair_chart(alt.Chart(por_local).mark_bar(color=tema()["azul"], cornerRadiusEnd=4).encode(
             x=alt.X("Velocidade média (km/h):Q"),
             y=alt.Y("Local:N", title=None, sort="-x", axis=alt.Axis(labelLimit=600)),
             tooltip=["Local", "Velocidade média (km/h)", "Passagens", "Frenagens bruscas"]), width="stretch")
@@ -540,11 +614,24 @@ with abas[2]:
         g1.altair_chart(alt.Chart(barras).mark_bar().encode(
             x=alt.X("ano:N", title=None),
             y=alt.Y("valor:Q", title=None, stack=True),
-            color=alt.Color("série:N", title=None, sort=["Vítimas fatais", "Atropelamentos com vítima"],
-                            legend=alt.Legend(orient="bottom", labelLimit=0)),
+            # Atropelamento em laranja (cor reservada a ele e ao risco alto); o resto em azul.
+            color=alt.Color("série:N", title=None, scale=alt.Scale(
+                domain=["Vítimas fatais", "Atropelamentos com vítima"], range=[tema()["azul"], tema()["laranja"]]),
+                legend=alt.Legend(orient="bottom", labelLimit=0)),
             tooltip=["ano", "série", "valor"]), width="stretch")
         g2.markdown("**Acidentes com usuário vulnerável envolvido (% dos acidentes do ano)**")
-        g2.line_chart(ind[["com_pedestre", "com_ciclista", "com_moto"]].div(ind["acidentes"], axis=0).mul(100).round(1)
-                      .rename(columns={"com_pedestre": "Pedestre", "com_ciclista": "Ciclista", "com_moto": "Moto"}))
+        vulneraveis = (ind[["com_pedestre", "com_ciclista", "com_moto"]].div(ind["acidentes"], axis=0).mul(100).round(1)
+                       .rename(columns={"com_pedestre": "Pedestre", "com_ciclista": "Ciclista", "com_moto": "Moto"})
+                       .reset_index().melt("ano", var_name="usuário", value_name="% dos acidentes"))
+        usuarios = ["Moto", "Ciclista", "Pedestre"]  # pedestre = atropelamento: laranja; os outros, azul com traço
+        g2.altair_chart(alt.Chart(vulneraveis).mark_line(point=True, strokeWidth=2).encode(
+            x=alt.X("ano:N", title=None),
+            y=alt.Y("% dos acidentes:Q"),
+            color=alt.Color("usuário:N", title=None, scale=alt.Scale(
+                domain=usuarios, range=[tema()["azul"], tema()["azul"], tema()["laranja"]]),
+                legend=alt.Legend(orient="bottom")),
+            strokeDash=alt.StrokeDash("usuário:N", title=None, scale=alt.Scale(
+                domain=usuarios, range=[[1, 0], [5, 3], [1, 0]]), legend=alt.Legend(orient="bottom")),
+            tooltip=["ano", "usuário", "% dos acidentes"]), width="stretch")
         st.caption("Contagens de chamados da CTTU, que podem divergir dos relatórios oficiais; 2015 só tem dados a partir de junho; "
                    "a queda de volume a partir de 2020 é do registro, não necessariamente dos sinistros.")
