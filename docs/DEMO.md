@@ -181,7 +181,7 @@ Cada ação leva menos de 1 minuto.
 
 | Sintoma | Ação |
 |---|---|
-| `baixar_csvs` falha com `ReadTimeoutError` (portal de dados abertos lento) | `make train`: a ingestão recomeça e só baixa os CSVs que faltam. |
+| `baixar_csvs` falha com `RuntimeError: falha ao baixar <url> depois de 4 tentativas` (portal de dados abertos fora do ar; cada CSV já tem 3 novas tentativas, após 5, 15 e 45 s) | `make train` quando o portal voltar: a ingestão recomeça e só baixa os CSVs que faltam. |
 | `registrar_campeao` falha com "task instance without a heartbeat" (computador dormiu) | `docker compose exec airflow-scheduler airflow dags trigger dag_treino` (a ingestão não precisa rodar de novo; ~35 min). |
 | Dashboard mostra "aquecendo: a API não responde" | `docker compose start api` (ou `docker compose restart api`); a tela diz o comando para conferir. |
 | MLflow ou `airflow-init` saem com `password authentication failed` | O `.env` mudou depois de o volume do Postgres ser criado: volte as senhas antigas do `.env`. (`make reset` resolve, mas obriga a treinar de novo.) |
