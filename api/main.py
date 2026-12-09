@@ -384,7 +384,7 @@ def cobertura(alvo: Literal["y_vitima", "y_atropelamento"] = Query(
 
 @app.get("/indicadores", response_model=list[Indicador])
 def indicadores() -> list[Indicador]:
-    """Indicadores do Projeto 6 por ano (aba 1 do dashboard): volume, vítimas, atropelamentos e
+    """Indicadores do Projeto 6 por ano (aba Operação do dashboard): volume, vítimas, atropelamentos e
     usuários vulneráveis. Rota a mais em relação à seção 10 (ARCHITECTURE.md, seção 17.6)."""
     try:
         tabela = consultar("SELECT * FROM indicadores_ano ORDER BY ano")

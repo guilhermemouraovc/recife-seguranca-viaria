@@ -86,7 +86,7 @@ O módulo publica em `viario/status/<DEVICE_ID>` no mesmo formato dos serviços
 - `"offline"`, retido, como *last will*: o broker publica sozinho se o módulo cair sem se
   despedir (falta de energia, Wi-Fi fora).
 
-Com isso o módulo aparece na aba **Saúde da solução** do dashboard, junto com o simulador, o
+Com isso o módulo aparece na aba **Operação** do dashboard, junto com o simulador, o
 ingestor e o próprio dashboard. Como o *last will* é fixado no momento da conexão e leva
 timestamp, o sketch só conecta no broker depois do NTP.
 

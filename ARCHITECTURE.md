@@ -271,21 +271,33 @@ Não criar uma quarta DAG. A telemetria é serviço contínuo.
 | `POST /score` | inferência sob demanda |
 | `GET /metrics` | métricas do modelo em produção, do MLflow |
 | `GET /modelo` | versão, `run_id` e data de treino do modelo carregado |
-| `GET /indicadores` | indicadores do Projeto 6 por ano, para a aba 1 do dashboard (seção 17.6) |
+| `GET /indicadores` | indicadores do Projeto 6 por ano, para a aba Operação do dashboard (seção 17.6) |
+| `GET /cobertura` | simulador de vistoria: para `alvo=y_vitima` ou `y_atropelamento`, quantos locais com acidente os k primeiros do ranking cobriram no teste de 2024 |
 
 Entrada e saída com Pydantic. O OpenAPI em `/docs` é parte da entrega.
+
+**`GET /cobertura`.** Pontua com o `@champion` em uso as linhas de teste (2024Q1–Q3, as mesmas de
+`split_temporal` e do relatório) da tabela `features` e devolve, para k de 1 a 500 e depois em
+marcos de 50 até o total de locais: locais com acidente cobertos (média por trimestre), recall@k,
+precisão@k e o teto do recall@k (o de um ranking perfeito), além da prevalência e do período de
+teste. A definição é a de `metricas.no_topo` (por trimestre, com média entre os trimestres, e ordem
+estável nos empates), então k = 50 e k = 100 reproduzem `test_recall_at_*` e `test_precisao_at_*`
+de `reports/resultados/campeao.csv` (`tests/test_api.py` e `make verify` conferem). O resultado fica
+em cache por alvo e versão do modelo: só um `@champion` novo obriga a recalcular.
 
 ---
 
 ## 11. Dashboard — Streamlit
 
-Em `app/`, consumindo a API e o MQTT (a aba 3 lê os gráficos do MLflow e a aba 5 consulta a API do Airflow). Cinco abas:
+Em `app/`, consumindo a API e o MQTT, nunca o Postgres direto (a aba 2 lê os gráficos do MLflow e a aba 3 consulta a API do Airflow). O público é o técnico da CTTU que decide onde agir no próximo trimestre, então as métricas aparecem como consequência ("quantos locais com acidente a vistoria cobre").
 
-1. **Visão geral** — total de acidentes, locais monitorados, nº em risco alto, última atualização, mais indicadores do Projeto 6
-2. **Locais prioritários** — tabela por score, filtro por bairro, detalhe do local
-3. **Métricas do modelo** — PR-AUC, recall@k, matriz de confusão, curvas, comparação entre modelos, lidas do MLflow
-4. **Telemetria** — dados do MQTT em tempo real: velocidade média por local, passagens, frenagens
-5. **Saúde da solução** — status de cada serviço via `/health` e `viario/status/#`, última execução de cada DAG, versão do modelo em uso
+Acima das abas, uma frase-resumo gerada dos dados e uma faixa com locais monitorados, locais em risco alto, cobertura dos 50 primeiros no teste de 2024 (`GET /cobertura`) e última atualização dos scores (`viario/modelo/versao`). Três abas:
+
+1. **Onde agir** — ranking com filtro de alvo e de bairro, score como barra e marca de risco alto (limiar de cada alvo, de `/modelo`); ficha do local (histórico, principais atributos, nº de acidentes, telemetria da sessão); botão de inferência sob demanda (`POST /score`); download da lista de vistoria com os k primeiros
+2. **Modelo e cobertura** — simulador "Quantos locais a CTTU consegue vistoriar?" (k de 10 a 200) sobre `GET /cobertura`: locais com acidente cobertos, recall@k, precisão@k, teto e a curva recall@k × k; métricas do campeão, gráficos e comparação entre modelos lidos do MLflow
+3. **Operação** — status de cada serviço via `/health` e `viario/status/#`, última execução de cada DAG, modelo em uso, telemetria em tempo real e os indicadores do Projeto 6
+
+Quando falta algo, um componente único de "aquecendo" diz o que falta, qual etapa do pipeline cria e o comando para conferir. A frase-resumo (10 s), a saúde e a telemetria (5 s) são `st.fragment(run_every=...)`; ranking e cobertura vêm de cache com TTL. Tema claro e escuro em `.streamlit/config.toml` (montado no serviço `dashboard`) e classes `ar-` em `app/style.css`; os gráficos leem as cores do `config.toml`.
 
 ---
 
@@ -320,6 +332,12 @@ Requisitos:
 - credenciais e portas em `.env`, com `.env.example` versionado
 - sem portas conflitantes; cada uma documentada no README
 
+Endurecimento:
+- portas publicadas só em `127.0.0.1`, porque os serviços não têm autenticação forte. A exceção é o MQTT: `${MQTT_BIND:-127.0.0.1}:${MQTT_PORT}:1883`, e `MQTT_BIND=0.0.0.0` no `.env` abre o broker (que exige usuário e senha) para o ESP32 físico na rede local
+- rotação de logs em todos os serviços pela âncora `x-logging` (`json-file`, `max-size` 10m, `max-file` 3)
+
+Empacotamento: o `Makefile` tem os atalhos (`up`, `down`, `logs`, `reset`, `ps`, `test`, `verify`, `train`, `check`); `scripts/verify_e2e.py` (`make verify`, só biblioteca padrão) confere a solução no ar na ordem do dado; `.github/workflows/ci.yml` roda `docker compose config -q` e o pytest em push na master e em PR, com os testes que precisam da solução no ar pulados quando a API não responde.
+
 Comandos que o README tem que trazer, e que precisam funcionar:
 
 ```
@@ -346,19 +364,24 @@ Pastas da trilha de AM:
 ├── embedded/simulador/   embedded/esp32/
 ├── dags/
 ├── api/
-├── app/
+├── app/                        # dashboard.py e style.css
+├── .streamlit/config.toml      # tema do dashboard
+├── scripts/verify_e2e.py       # make verify
+├── docs/DEMO.md                # roteiro da apresentação final
 ├── tests/
-├── reports/                    # figuras/ e resultados/ para o relatório (template SBC)
+├── reports/                    # antecipa_recife.pdf, relatorio/ (LaTeX), resultados.md, figuras/, experimentos/ e resultados/
 ├── docker/                     # Dockerfiles por serviço
 ├── legado/mvp-geocodificado/   # MVP anterior, fora da solução (15.2)
 ├── legado/projeto6/            # docs/ e pesquisa-qualitativa/ do Projeto 6 (15.1)
 ├── docker-compose.yml
+├── Makefile
 ├── .env.example
+├── .github/workflows/ci.yml
 ├── requirements.txt
 └── README.md
 ```
 
-`docs/` e `pesquisa-qualitativa/` foram movidos para `legado/projeto6/`; `.github/` e as pastas de configuração de agentes foram removidos (seção 15.1).
+`docs/` e `pesquisa-qualitativa/` foram movidos para `legado/projeto6/`; as pastas de configuração de agentes (inclusive o `.github/` antigo) foram removidas (seção 15.1); hoje o `.github/` só tem o CI.
 
 ### Notebooks
 
@@ -482,7 +505,7 @@ Optuna (TPE, semente fixa) com **10 trials** por modelo, nos 2 melhores da compa
 
 ### 17.6 Indicadores do Projeto 6 e a rota `/indicadores`
 
-A aba 1 do dashboard pede indicadores do Projeto 6. A `dag_ingestao_preparo` grava a tabela `indicadores_ano` (volume, acidentes com vítima, atropelamentos com vítima e usuários vulneráveis envolvidos, por ano), e a API expõe essa tabela em `GET /indicadores`, uma rota a mais em relação à seção 10.
+O dashboard mostra os indicadores do Projeto 6 (na aba Operação; antes, na Visão geral). A `dag_ingestao_preparo` grava a tabela `indicadores_ano` (volume, acidentes com vítima, atropelamentos com vítima e usuários vulneráveis envolvidos, por ano), e a API expõe essa tabela em `GET /indicadores`, uma rota a mais em relação à seção 10.
 
 ### 17.7 Grade definida só com dados até o fim do treino
 
