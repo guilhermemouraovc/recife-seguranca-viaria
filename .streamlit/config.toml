@@ -62,3 +62,7 @@ textColor = "#e6edf3"
 borderColor = "#2d3748"
 dataframeHeaderBackgroundColor = "#1b2433"
 chartCategoricalColors = ["#4c9be8", "#f0743a"]
+
+# Barra do Streamlit no modo mínimo: some o botão "Deploy" (o painel não é publicado no Community Cloud).
+[client]
+toolbarMode = "minimal"
