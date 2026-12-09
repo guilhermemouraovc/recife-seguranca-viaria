@@ -306,6 +306,13 @@ st.caption("Locais do Recife com maior risco de acidente com vítima no próximo
            "Dados: CTTU / Portal de Dados Abertos do Recife.")
 
 
+# Atualização: frase-resumo, saúde e telemetria são fragmentos que se redesenham sozinhos; ranking
+# (TTL 60 s), curva de cobertura (600 s) e execuções das DAGs (30 s) vêm do cache, então um ciclo não
+# refaz as consultas pesadas.
+REFRESCO_RESUMO, REFRESCO_OPERACAO = "10s", "5s"
+
+
+@st.fragment(run_every=REFRESCO_RESUMO)
 def resumo() -> None:
     """Frase-resumo e faixa de números do topo; tudo vem da API (o horário dos scores, do aviso MQTT
     viario/modelo/versao que a dag_scoring publica retido)."""
@@ -536,8 +543,11 @@ with abas[1]:
                 st.caption("Comparação entre modelos indisponível.")
 
 # ---------- 3. Operação ----------
-with abas[2]:
-    st.subheader("Saúde da solução")
+
+
+@st.fragment(run_every=REFRESCO_OPERACAO)
+def saude_da_solucao() -> None:
+    """API, banco, MLflow e modelo (/health), status MQTT de cada serviço, DAGs e modelo em uso."""
     saude = api("/health")
     if saude is None:
         aquecendo(FALTAS["api"])
@@ -567,34 +577,38 @@ with abas[2]:
     else:
         st.dataframe(pd.DataFrame(modelos), hide_index=True, width="stretch")
 
+
+@st.fragment(run_every=REFRESCO_OPERACAO)
+def telemetria() -> None:
+    """Passagens recebidas em viario/telemetria nesta sessão: velocidade média, passagens e frenagens."""
+    passagens = pd.DataFrame(list(dados_mqtt["telemetria"]))
+    if passagens.empty:
+        aquecendo(FALTAS["telemetria"])
+        return
+    nomes = nomes_locais()
+    passagens["Local"] = passagens["local_id"].map(nomes).fillna(passagens["local_id"])
+    por_local = (passagens.groupby(["Local", "local_id"], as_index=False)
+                 .agg(**{"Velocidade média (km/h)": ("velocidade_kmh", "mean"), "Passagens": ("velocidade_kmh", "size"),
+                         "Frenagens bruscas": ("frenagem_brusca", "sum")}).round(1))
+    por_local = por_local[[c for c in por_local.columns if c != "local_id"] + ["local_id"]]
+    st.metric("Passagens recebidas nesta sessão", len(passagens))
+    # Altair: o st.bar_chart corta os nomes longos (bairro · logradouro) no eixo
+    st.altair_chart(alt.Chart(por_local).mark_bar(color=tema()["azul"], cornerRadiusEnd=4).encode(
+        x=alt.X("Velocidade média (km/h):Q"),
+        y=alt.Y("Local:N", title=None, sort="-x", axis=alt.Axis(labelLimit=600)),
+        tooltip=["Local", "Velocidade média (km/h)", "Passagens", "Frenagens bruscas"]), width="stretch")
+    st.dataframe(por_local, hide_index=True, width="stretch")
+    recentes = passagens.tail(10).iloc[::-1].rename(columns={
+        "device_id": "Dispositivo", "timestamp": "Horário", "velocidade_kmh": "Velocidade (km/h)",
+        "frenagem_brusca": "Frenagem brusca"})
+    recentes["Horário"] = recentes["Horário"].map(lambda t: data_hora(t, "%d/%m/%Y %H:%M:%S"))
+    st.dataframe(recentes[[c for c in recentes.columns if c != "local_id"] + ["local_id"]], hide_index=True,
+                 width="stretch")
+
+with abas[2]:
+    st.subheader("Saúde da solução")
+    saude_da_solucao()
     st.subheader("Telemetria do módulo veicular (viario/telemetria)")
-
-    @st.fragment(run_every="5s")
-    def telemetria():
-        passagens = pd.DataFrame(list(dados_mqtt["telemetria"]))
-        if passagens.empty:
-            aquecendo(FALTAS["telemetria"])
-            return
-        nomes = nomes_locais()
-        passagens["Local"] = passagens["local_id"].map(nomes).fillna(passagens["local_id"])
-        por_local = (passagens.groupby(["Local", "local_id"], as_index=False)
-                     .agg(**{"Velocidade média (km/h)": ("velocidade_kmh", "mean"), "Passagens": ("velocidade_kmh", "size"),
-                             "Frenagens bruscas": ("frenagem_brusca", "sum")}).round(1))
-        por_local = por_local[[c for c in por_local.columns if c != "local_id"] + ["local_id"]]
-        st.metric("Passagens recebidas nesta sessão", len(passagens))
-        # Altair: o st.bar_chart corta os nomes longos (bairro · logradouro) no eixo
-        st.altair_chart(alt.Chart(por_local).mark_bar(color=tema()["azul"], cornerRadiusEnd=4).encode(
-            x=alt.X("Velocidade média (km/h):Q"),
-            y=alt.Y("Local:N", title=None, sort="-x", axis=alt.Axis(labelLimit=600)),
-            tooltip=["Local", "Velocidade média (km/h)", "Passagens", "Frenagens bruscas"]), width="stretch")
-        st.dataframe(por_local, hide_index=True, width="stretch")
-        recentes = passagens.tail(10).iloc[::-1].rename(columns={
-            "device_id": "Dispositivo", "timestamp": "Horário", "velocidade_kmh": "Velocidade (km/h)",
-            "frenagem_brusca": "Frenagem brusca"})
-        recentes["Horário"] = recentes["Horário"].map(lambda t: data_hora(t, "%d/%m/%Y %H:%M:%S"))
-        st.dataframe(recentes[[c for c in recentes.columns if c != "local_id"] + ["local_id"]], hide_index=True,
-                     width="stretch")
-
     telemetria()
 
     st.subheader("Indicadores do Projeto 6 (atropelamento e usuários vulneráveis)")
