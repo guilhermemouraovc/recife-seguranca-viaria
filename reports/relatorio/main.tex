@@ -1,0 +1,847 @@
+% Relatório Antecipa Recife -- template SBC (sbc-template.sty), sem alterações de margens,
+% fontes, espaçamento ou número de colunas.
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+
+\usepackage{graphicx,url}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\IfFileExists{brazil.ldf}{\usepackage[brazil]{babel}}{}
+\usepackage{tabularx,array}
+\usepackage{newunicodechar}
+\usepackage{float}
+\AtBeginDocument{\renewcommand{\tablename}{Tabela}\renewcommand{\figurename}{Figura}\renewcommand{\refname}{Referências}}
+
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{−}{\ensuremath{-}}
+\newunicodechar{×}{\ensuremath{\times}}
+\newunicodechar{±}{\ensuremath{\pm}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{≤}{\ensuremath{\leq}}
+
+\sloppy
+\title{Antecipa Recife: Priorização de Locais com Risco de Acidente de Trânsito com Vítima por Aprendizado de Máquina}
+\author{Guilherme Mourão Vieira Coelho, Luiz Felipe Soriano, Maria Clara Neves,\\ Marina Hoffmann Guimarães, Rodrigo de Barros Lima Tenório,\\ Vinícius Bernardo da Silva}
+\address{CESAR School -- Recife, PE -- Brasil
+  \email{\{gmvc, lfsbs, mcsan, mhg, rblt, vbs4\}@cesar.school}}
+\begin{document}
+\maketitle
+\begin{abstract}
+This work presents a machine learning solution that ranks the locations in Recife most likely to have a traffic crash with victims in the next quarter, using CTTU incident records from 2015 to 2024. The task is framed as supervised classification over a location × quarter panel, with time-ordered validation and PR-AUC as the main metric. A recurrence heuristic, Logistic Regression, KNN, Decision Tree, Random Forest, AdaBoost and MLP were compared. The Random Forest had the highest PR-AUC in temporal cross-validation (0.621, versus 0.597 for Logistic Regression and 0.560 for the heuristic) and, on the 2024 test set, reached 0.695, versus 0.682 and 0.648; KNN, MLP and the Decision Tree did not outperform Logistic Regression beyond fold variance. The solution integrates MLflow, Airflow, MQTT, a FastAPI service, a Streamlit dashboard and Docker Compose.
+\end{abstract}
+\begin{resumo}
+Este trabalho apresenta uma solução de aprendizado de máquina que ordena os locais do Recife com maior chance de ter acidente de trânsito com vítima no trimestre seguinte, a partir dos chamados da CTTU de 2015 a 2024. O problema é tratado como classificação supervisionada em um painel local × trimestre, com validação temporal e PR-AUC como métrica principal. Foram comparados uma heurística de recorrência, Regressão Logística, KNN, Árvore de Decisão, Random Forest, AdaBoost e MLP. O Random Forest teve o maior PR-AUC na validação cruzada temporal (0,621, contra 0,597 da Regressão Logística e 0,560 da heurística) e, no teste de 2024, chegou a 0,695, contra 0,682 e 0,648; KNN, MLP e Árvore de Decisão não superam a Regressão Logística além da variação entre folds. A solução integra MLflow, Airflow, MQTT, API FastAPI, dashboard Streamlit e Docker Compose.
+\end{resumo}
+\section{Introdução}
+
+O Recife acompanha a segurança viária pelo Programa de Segurança Viária do Recife (PSVR), cuja meta é reduzir em 50\% as mortes e lesões no trânsito até 2036 [Prefeitura do Recife 2026]. Na entrevista do grupo com técnicos da CTTU, eles disseram que o principal sinal de risco de um local é a própria recorrência de sinistros, e que o desafio é antecipar: agir antes do próximo [Grupo 3 2026].
+
+Este trabalho desenvolve uma solução completa de aprendizado de máquina para prever \textbf{quais locais do Recife terão acidente de trânsito com vítima no próximo trimestre}, desde a análise exploratória dos dados até a disponibilização em ambiente replicável. Ela é a parte de Aprendizado de Máquina do Projeto 6 do grupo, cuja pergunta era “onde e quando vai acontecer o próximo atropelamento?”. Aqui essa pergunta vira um problema de classificação supervisionada sobre os chamados de sinistros da CTTU de 2015 a 2024, com o atropelamento como alvo secundário.
+
+A Seção 2 descreve os dados e a análise exploratória; a Seção 3, a validação e as métricas; a Seção 4, os modelos e seus resultados; a Seção 5, a arquitetura de MLOps; a Seção 6, as limitações; e a Seção 7, as conclusões. Os Apêndices A a E detalham a investigação de cada modelo.
+\section{Dados e Análise Exploratória}
+\subsection{Fonte dos dados}
+
+O conjunto de dados de partida são os chamados de acidentes de trânsito da CTTU de 2015 a 2024, um CSV por ano, do dataset \texttt{acidentes-de-transito-com-e-sem-vitimas} do Portal de Dados Abertos do Recife, sob licença ODbL [Prefeitura do Recife 2024]. Os arquivos são descobertos pela API CKAN e baixados com registro de proveniência e hash SHA-256. Depois da limpeza, são 72.253 chamados: de 11 a 12 mil por ano em 2016–2019 e de 2,4 a 5,3 mil a partir de 2020 (2015 só tem dados a partir de junho). Desses, 60.203 contam como acidente com local identificado, depois de excluir 11.563 cancelados, 455 duplicidades, 393 sem bairro ou logradouro e 32 com data fora do ano do arquivo.
+
+A análise exploratória está no notebook \texttt{01\_\allowbreak{}eda\_\allowbreak{}bootstrap.ipyn}b (carga, estatísticas descritivas, nulos e duplicados, colunas por ano, proporção de acidentes com vítima por ano e distribuição do alvo), e as etapas de preparação estão em \texttt{02\_\allowbreak{}preparacao\_\allowbreak{}features.ipyn}b. Nas colunas de envolvidos, a mediana é de 1 automóvel e 0 nas demais categorias; a média de vítimas por chamado é 0,38 (desvio de 0,61 e máximo de 24), e as vítimas fatais são raras (máximo de 6 num chamado). Há só 2 duplicados exatos, removidos na limpeza. Os nulos acompanham mudanças de formulário: hora é 100\% nula em 2022, endereco\_cruzamento só existe em 2016–2019 e as colunas de contexto da via só são preenchidas de 2018 a 2022.
+\subsection{Achados que mudaram o tratamento}
+
+O dicionário do portal não corresponde aos arquivos. A Tabela 1 resume os fatos verificados nos CSVs e a decisão tomada para cada um.
+\begin{table}[H]
+\caption{Fatos verificados nos dados e decisões de tratamento}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Fato verificado} & \textbf{Decisão} \\
+\hline
+Não existe \texttt{timestamp}; a data está em \texttt{data} (\texttt{DATA} em 2018–2019) & Etapa própria unifica os cabeçalhos e registra as colunas por ano \\
+\texttt{hora} vazia em todo o CSV de 2022 & Hora fora da identidade do local; vira atributo onde existe \\
+\texttt{endereco\_\allowbreak{}cruzamento} só em 2016–2019 & Fora da identidade do local; vira atributo \\
+\texttt{acidente\_\allowbreak{}verificado} só de 2018 em diante & Não filtra; vira categoria com \texttt{DESCONHECIDO} antes de 2018 \\
+Acidentes com vítima: \textasciitilde{}20\% (2015–2019), degrau de 22\% para 72\% entre 2020Q1 e 2020Q2, 77–90\% de 2021 em diante & Quebra de série: linhas de modelagem só a partir de 2021Q1, o primeiro trimestre com a janela de 4 trimestres inteira no regime novo \\
+Sem latitude e longitude & Local identificado só por texto \\
+\hline
+\end{tabularx}
+\end{table}
+\subsection{Unidade de análise e variável-alvo}
+
+Cada linha é um par \texttt{local\_\allowbreak{}id × trimestre}. O \texttt{local\_\allowbreak{}id} é o hash SHA-1 de bairro e logradouro normalizados (maiúsculas, sem acento, sem pontuação, sem prefixos como RUA e AV); a tabela \texttt{dim\_\allowbreak{}local} guarda os nomes legíveis. Entram os locais com pelo menos 3 acidentes até 2022Q4, o fim do treino: são 1.673 dos 4.290 locais, e eles somam 94\% dos acidentes de 2015 a 2024. Contar a série inteira poria na grade locais escolhidos olhando a validação e o teste.
+
+O alvo principal (\texttt{y\_\allowbreak{}vitim}a) vale 1 se o local teve ao menos um acidente com vítima no \textbf{trimestre seguinte}. O atropelamento seria o alvo natural do Projeto 6, mas é raro demais por local e trimestre (2,3\% das linhas; Seção 2.6). Ele entra como alvo secundário (\texttt{y\_\allowbreak{}atropelament}o), e os modelos escolhidos no alvo principal são reavaliados nele.
+
+O treino cobre 2021–2022 (13.384 linhas, 1.673 locais, 14,9\% de positivos), a validação cobre 2023 (6.692 linhas, 20,8\% de positivos) e 2024Q1–Q3 fica reservado como teste final (2024Q4 não tem alvo, porque o trimestre seguinte não está na base).
+\subsection{Atributos e tratamento}
+
+Os atributos usam só dados disponíveis até o trimestre da linha, e um teste automatizado garante que nenhum usa o futuro: histórico de acidentes no local em contagem e em participação na cidade; perfil horário; cruzamento; média de envolvidos; características da via; bairro; trimestre, ano e período da pandemia; e telemetria do módulo veicular, onde houver. A participação relativa é imune à mudança de patamar do registro em 2020. A Tabela 2 resume o tratamento.
+\begin{table}[H]
+\caption{Etapas de tratamento dos dados e justificativas}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Etapa} & \textbf{Decisão} & \textbf{Justificativa} \\
+\hline
+Valores ausentes & Mediana do treino (numéricos); \texttt{DESCONHECIDO} (categóricos) & Robusto a outliers; a ausência vira informação \\
+Codificação & One-hot; bairro com os 20 mais frequentes e \texttt{OUTROS} & Evita explosão de colunas \\
+Normalização & \texttt{StandardScaler} & Necessária para KNN, MLP e Regressão Logística \\
+Vazamento & Tudo num \texttt{Pipeline} ajustado só no treino & Nenhuma estatística da validação entra no ajuste \\
+Desbalanceamento & \texttt{class\_\allowbreak{}weight='balanced'} e escolha do limiar, sem SMOTE & Não cria exemplos sintéticos em série temporal \\
+Duplicados & Removidos e contados & Rastreabilidade \\
+\hline
+\end{tabularx}
+\end{table}
+\subsection{Visualizações}
+
+A análise exploratória inclui sete visualizações, cada uma com interpretação no notebook (Tabela 3). As visualizações da comparação de modelos (matriz de confusão, curvas PR e ROC, curva de aprendizado) estão na Seção 4 e nos apêndices. A Figura 1 reúne as sete visualizações.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.931\textwidth]{figuras/figuras_eda_02_proporcao_com_vitima.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_eda_04_chamados_por_ano.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_eda_05_acidentes_por_local.png}\hspace{2pt}%
+\includegraphics[width=0.931\textwidth]{figuras/figuras_eda_06_hora_e_dia_da_semana.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_eda_07_top20_bairros.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_eda_08_preenchimento_contexto.png}\hspace{2pt}%
+\includegraphics[width=0.843\textwidth]{figuras/figuras_eda_03_positivos_por_trimestre.png}\hspace{2pt}%
+\caption{Visualizações da análise exploratória, na ordem da Tabela 3: proporção de acidentes com vítima, chamados por ano, acidentes por local, hora e dia da semana, top 20 bairros, preenchimento das colunas da via e positivos por trimestre}
+\end{figure}
+\begin{table}[H]
+\caption{Visualizações da análise exploratória}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{\#} & \textbf{Visualização} & \textbf{Pergunta que responde} & \textbf{Interpretação} \\
+\hline
+1 & Proporção de acidentes com vítima por ano e por trimestre (linhas) & Onde está a quebra de série? & Degrau de 22\% para 72\% entre 2020Q1 e 2020Q2; sustenta o corte em 2021Q1 \\
+2 & Chamados por ano, com os cancelados (barras) & Como o volume evolui? & Cai de 11–12 mil (2016–2019) para 2–5 mil a partir de 2020: é queda do registro \\
+3 & Acidentes por local (histograma, escala log) & Quantos locais concentram os acidentes? & Metade dos 4.290 locais tem até 2 acidentes; os 1.673 da grade somam 94\% \\
+4 & Hora do dia e dia da semana (barras) & Quando os acidentes acontecem? & Concentração entre 7h e 19h e menos acidentes por dia no fim de semana \\
+5 & Top 20 bairros por acidentes com vítima, 2021–2024 (barras) & Onde está a concentração? & 20 dos 93 bairros somam 64\%; sustenta o one-hot nos 20 maiores \\
+6 & Preenchimento das colunas de contexto da via por ano (mapa de calor) & As colunas da via são confiáveis? & Só preenchidas de 2018 a 2022; viram o último valor conhecido ou DESCONHECIDO \\
+7 & Positivos por trimestre nos dois alvos (barras) & Por que o alvo não é atropelamento? & 204 a 434 positivos por trimestre em y\_vitima, contra 28 a 48 no atropelamento \\
+\hline
+\end{tabularx}
+\end{table}
+\subsection{Implicações para o alvo e a validação}
+
+A análise exploratória mostrou que o atropelamento, tema original do Projeto 6, é raro demais para ser o alvo principal de um modelo por local e trimestre. Desde 2020, a cidade inteira registra de 148 a 212 atropelamentos por ano, o que dá de 28 a 48 locais positivos por trimestre (1,7\% a 2,9\% das linhas; Tabela 3, visualização 7) e 313 positivos em todo o treino, para 48 atributos de entrada, que viram mais colunas depois da codificação. São cerca de 6 eventos por atributo, abaixo da regra usual de pelo menos 10, e um PR-AUC medido sobre 30 a 50 positivos varia muito de um trimestre para outro. Por isso o alvo principal passou a ser o acidente com vítima (\texttt{y\_\allowbreak{}vitima}), com 204 a 434 positivos por trimestre, e o atropelamento (\texttt{y\_\allowbreak{}atropelamento}) ficou como alvo secundário, avaliado nos mesmos modelos.
+
+A mesma análise definiu a validação. Os dados formam um painel em que cada local aparece em todos os trimestres, e os atributos de um trimestre já contêm os acidentes que são o alvo do trimestre anterior. Por isso a validação respeita a ordem do tempo (Seção 3.1). O Leave-One-Out não foi aplicado por dois motivos: exigiria um ajuste por linha, mais de 13 mil só no treino, e, como o k-fold com embaralhamento, treinaria com trimestres posteriores aos avaliados, o que não reproduz o uso real do modelo, que sempre prevê o futuro.
+\section{Validação e Métricas}
+\subsection{Estratégia de validação}
+
+O problema é de previsão no tempo, então toda validação respeita a ordem dos trimestres: o modelo nunca é avaliado num período anterior ao que viu no treino [Bergmeir e Benítez 2012]. A Tabela 4 resume as estratégias usadas.
+\begin{table}[H]
+\caption{Estratégias de validação}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Estratégia} & \textbf{Como é aplicada} & \textbf{Justificativa} \\
+\hline
+Holdout & Temporal: treino 2021–2022, validação 2023, teste 2024 & Divisão principal; o teste de 2024 só é usado no fim \\
+Validação cruzada temporal & 4 folds com janela crescente, validando em 2022Q1, Q2, Q3 e Q4 & Compara modelos e guia a otimização \\
+k-fold estratificado & \texttt{StratifiedKFold} rodado uma vez & Só contraste; nunca escolhe modelo \\
+Leave-One-Out & Não aplicado & Inviável (um ajuste por linha, mais de 13 mil no treino) e, como o k-fold, treinaria com trimestres futuros (Seção 2.6) \\
+Estabilidade & Desvio padrão entre folds & Reportado junto da média \\
+Sobreajuste e subajuste & Curva de aprendizado e treino × validação por modelo & Diagnóstico por modelo \\
+\hline
+\end{tabularx}
+\end{table}
+
+Nos dados em painel, o mesmo local aparece em vários trimestres. Embaralhar as linhas põe trimestres futuros de um local no treino e passados na validação, o que em princípio infla as métricas. Nos experimentos, porém, o k-fold estratificado deu PR-AUC um pouco \textbf{menor} que a validação temporal (de −0,019 a −0,025), e a heurística, que não treina nada, mostra a mesma diferença. A explicação é a prevalência maior nos trimestres de 2022 usados como validação dos folds (15,6\% em média, contra 14,9\% no treino), e não vazamento: com atributos que já são históricos, a inflação não apareceu nesta métrica.
+\subsection{Métricas}
+
+A classe positiva é minoritária, então a acurácia não é usada: um modelo que prevê sempre 0 teria acurácia alta sem servir para nada. A métrica principal é o PR-AUC (average precision), mais informativo que o ROC-AUC em classes desbalanceadas [Saito e Rehmsmeier 2015]. Também são reportados o Recall@50 e o Recall@100 (dos acidentes com vítima do trimestre, quantos estão entre os 50 ou 100 locais de maior score, a leitura usada pela CTTU), a precisão@k, o ROC-AUC e, no limiar escolhido, precisão, recall, F1 e matriz de confusão.
+
+O Recall@50 tem um teto baixo nesta base. Os trimestres de 2023 têm de 269 a 391 positivos, e mesmo um ranking perfeito acertaria no máximo 50 deles: o teto do Recall@50 na validação é 0,147. Todos os modelos ficam entre 0,139 e 0,141, com precisão@50 de 0,965 (em média 48 dos 50 locais apontados por trimestre tiveram acidente com vítima). Por isso, o Recall@50 não diferencia os modelos no alvo principal, e a diferença entre eles está na ordem do restante da lista, que o PR-AUC captura.
+\subsection{Otimização de hiperparâmetros}
+
+A otimização usa o Optuna com o amostrador TPE e semente 42 [Akiba et al. 2019], sempre com a validação cruzada temporal como objetivo. O Optuna foi preferido ao Grid Search e ao Random Search porque o amostrador TPE concentra os trials nas regiões mais promissoras do espaço e chega perto do ótimo com poucas avaliações, o que pesa quando cada trial custa uma validação cruzada temporal de 4 folds. O repositório faz 10 trials por modelo; na investigação, cada modelo também foi rodado com 40 trials para medir o ganho de uma busca maior. Na rodada oficial, a otimização levou o Random Forest de 0,619 para 0,621 e a Regressão Logística de 0,597 para 0,604 na validação cruzada de y\_vitima; em y\_atropelamento, o Random Forest foi de 0,322 para 0,338 e o KNN de 0,313 para 0,324.
+\section{Modelagem e Resultados}
+\subsection{Modelos comparados}
+
+Todos os modelos usam o mesmo \texttt{Pipeline} de pré-processamento do scikit-learn [Pedregosa et al. 2011]. Há dois pisos de comparação: a \textbf{heurística de recorrência}, que ordena os locais pelos acidentes com vítima nos últimos 4 trimestres e representa o que a CTTU já faz, e a \textbf{Regressão Logística} com \texttt{class\_\allowbreak{}weight='balanced'}, interpretável e usada como baseline. A Tabela 5 lista os modelos da disciplina.
+\begin{table}[H]
+\caption{Modelos comparados e hiperparâmetros otimizados}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{Por que entra} & \textbf{Hiperparâmetros principais} \\
+\hline
+KNN & Referência por vizinhança; sensível à escala & \texttt{n\_\allowbreak{}neighbors}, \texttt{weights} \\
+Árvore de Decisão & Interpretável; captura não linearidades & \texttt{max\_\allowbreak{}depth}, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf} \\
+Random Forest & Reduz a variância da árvore & \texttt{n\_\allowbreak{}estimators}, \texttt{max\_\allowbreak{}depth}, \texttt{max\_\allowbreak{}features} \\
+AdaBoost & Boosting sobre árvores rasas [Freund e Schapire 1997] & \texttt{n\_\allowbreak{}estimators}, \texttt{learning\_\allowbreak{}rate}, profundidade \\
+MLP & Rede neural rasa & \texttt{hidden\_\allowbreak{}layer\_\allowbreak{}sizes}, \texttt{alpha}, \texttt{learning\_\allowbreak{}rate\_\allowbreak{}init} \\
+\hline
+\end{tabularx}
+\end{table}
+\subsection{Resultados}
+
+A Tabela 6 resume a melhor configuração de cada modelo, escolhida pela validação cruzada temporal. Os detalhes de cada investigação estão nos Apêndices A (AdaBoost), B (KNN), C (MLP), D (Árvore de Decisão) e E (Random Forest). A linha do Random Forest traz o resultado da rodada oficial do grupo: Optuna com 10 trials, com melhor configuração n\_estimators=200, max\_depth=7, min\_samples\_leaf=14 e max\_features=0,5.
+\begin{table}[H]
+\caption{PR-AUC da melhor configuração de cada modelo nos dois alvos (desvio entre folds no alvo principal ≈ 0,02). AdaBoost, KNN, MLP e Árvore de Decisão: investigações com 40 trials (Apêndices A a D); Random Forest: rodada oficial com 10 trials (o campeão); heurística e Regressão Logística: configuração padrão}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{y\_vitima CV temporal} & \textbf{y\_vitima validação 2023} & \textbf{y\_atropelamento CV temporal} & \textbf{y\_atropelamento validação 2023} \\
+\hline
+Heurística de recorrência (piso) & 0,560 & 0,614 & 0,318 & 0,290 \\
+Regressão Logística (baseline) & 0,597 & 0,658 & 0,303 & 0,278 \\
+AdaBoost & 0,542 & 0,614 & 0,190 & 0,141 \\
+KNN (k = 221) & 0,605 & 0,654 & 0,332 & 0,309 \\
+MLP (128-64) & 0,613 (0,609 em 5 sementes) & 0,651 & 0,230 & 0,262 \\
+Árvore de Decisão (profundidade 8, folha 125) & 0,586 & 0,645 & 0,204 & 0,187 \\
+Random Forest (otimizado, campeão) & 0,621 & 0,675 & 0,338 & 0,305 \\
+\hline
+\end{tabularx}
+\end{table}
+
+\textbf{Só o Random Forest supera a Regressão Logística com segurança.} KNN e MLP ficam alguns milésimos acima dela na validação cruzada e alguns milésimos abaixo na validação de 2023, sempre dentro do desvio entre folds, e a Árvore de Decisão fica abaixo dela nos 4 folds (−0,011 na média). O AdaBoost fica abaixo de todos por um problema de configuração (Apêndice A). O Random Forest, investigado no Apêndice E, fica acima dela nos 4 folds nas configurações padrão e otimizada (+0,020 a +0,032); na padrão, o ganho é de +0,022 de PR-AUC na validação cruzada temporal e de +0,016 na validação de 2023. Na rodada oficial, o Random Forest otimizado chegou a 0,621 na validação cruzada e a 0,675 na validação, praticamente o mesmo da configuração padrão (+0,002 e +0,001).
+
+\textbf{Todos os modelos, menos o AdaBoost, superam a heurística} de recorrência em PR-AUC no alvo principal, nos 4 folds. No topo da lista (precisão@50 ≈ 0,96), todos são equivalentes.
+
+\textbf{KNN e Random Forest são os mais consistentes nos dois alvos}: empatam com a Regressão Logística ou a superam no alvo principal e são os únicos que não perdem para a heurística no atropelamento. A comparação oficial usa as configurações padrão, em que o Random Forest (0,619) lidera, seguido de Regressão Logística, KNN e MLP (0,597, 0,597 e 0,596), praticamente empatados. Pela regra de escolha adotada (os 2 melhores vão à otimização e a validação de 2023 desempata), os finalistas de y\_vitima foram Random Forest e Regressão Logística. Como as diferenças entre KNN, MLP e Regressão Logística estão dentro do ruído, a interpretabilidade pesa a favor da Regressão Logística entre os três.
+
+\textbf{Campeões e teste de 2024}. Pela mesma regra, os dois melhores modelos na validação cruzada foram otimizados com 10 trials do Optuna, e a validação de 2023 escolheu o campeão. Em y\_vitima, os finalistas foram o Random Forest e a Regressão Logística, que ficou 0,0003 à frente do KNN. O campeão é o Random Forest: retreinado em 2021–2023 e medido no teste de 2024 (prevalência de 25,1\%), ele tem PR-AUC de 0,695, contra 0,648 da heurística de recorrência (+0,048), ROC-AUC de 0,822 e precisão@50 de 0,980. O Recall@50 (0,117) é igual ao da heurística, porque o teto continua baixo. Na importância por permutação no teste, os atributos mais importantes são acidentes\_4t e rel\_acidentes\_4t. Em y\_atropelamento, os finalistas foram Random Forest e KNN: o KNN (k = 110) venceu pela validação de 2023 (0,317 contra 0,305), embora o Random Forest tivesse a maior validação cruzada (0,338 contra 0,324), e no teste de 2024 fica abaixo da heurística (0,259 contra 0,280) e da Regressão Logística (0,306): neste alvo, o campeão escolhido pela regra é pior que o baseline. Em y\_vitima, o Random Forest também supera a Regressão Logística no teste de 2024, por uma margem menor: +0,013 de PR-AUC (0,695 contra 0,682) e +0,015 de ROC-AUC (0,822 contra 0,807). No topo da lista, os três empatam (precisão@50 de 0,980 no Random Forest, 0,987 na Regressão Logística e 0,980 na heurística). A Figura 2 mostra a matriz de confusão, as curvas PR e ROC e a importância por permutação do campeão no teste de 2024.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.279\textwidth]{figuras/resultados_campeao_y_vitima_matriz_confusao.png}\hspace{2pt}%
+\includegraphics[width=0.310\textwidth]{figuras/resultados_campeao_y_vitima_curva_precisao_recall.png}\hspace{2pt}%
+\includegraphics[width=0.310\textwidth]{figuras/resultados_campeao_y_vitima_curva_roc.png}\hspace{2pt}%
+\includegraphics[width=0.421\textwidth]{figuras/resultados_campeao_y_vitima_importancia_permutacao.png}\hspace{2pt}%
+\caption{Campeão (Random Forest) em y\_vitima no teste de 2024: matriz de confusão, curvas PR e ROC e importância por permutação}
+\end{figure}
+\section{Arquitetura e MLOps}
+
+A solução inteira sobe com \textbf{um único comando}, \texttt{docker compose up}, sem depender de Python instalado na máquina. A Figura 3 mostra os serviços e o fluxo de dados: o Airflow leva os dados abertos ao PostgreSQL e registra o modelo no MLflow; a telemetria do simulador chega pelo MQTT e também é gravada no banco; a API lê o banco e as métricas do MLflow e alimenta o dashboard, que ainda recebe a telemetria ao vivo.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.931\textwidth]{figuras/figuras_sistema_arquitetura.png}\hspace{2pt}%
+\caption{Arquitetura da solução e serviços do Docker Compose}
+\end{figure}
+\subsection{Rastreamento de experimentos com MLflow}
+
+O MLflow [Zaharia et al. 2018] roda como servidor próprio no Docker Compose, com metadados no PostgreSQL e artefatos num volume local. Cada run registra todos os hiperparâmetros, as métricas da Seção 3 por fold e na validação, e os gráficos em PNG como artefatos. Há três experimentos: \texttt{01\_\allowbreak{}baseline}, \texttt{02\_\allowbreak{}comparacao\_\allowbreak{}modelos} (um run por modelo) e \texttt{03\_\allowbreak{}otimizacao\_\allowbreak{}hiperparametros} (um run por trial do Optuna). O melhor modelo vai ao Model Registry como \texttt{risco-viario}, com o alias \texttt{@champion}; a inferência carrega sempre \texttt{models:/\allowbreak{}risco-viario@champion}, então trocar o modelo em produção é só mover o alias. A Figura 4 mostra os experimentos e o modelo registrado com o alias champion.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_mlflow_experimentos.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_mlflow_registry.png}\hspace{2pt}%
+\caption{MLflow: experimentos e Model Registry com o alias champion}
+\end{figure}
+\subsection{Aquisição de dados e MQTT}
+
+O sistema embarcado do Projeto 6 é representado por um simulador do módulo veicular (\texttt{embedded/\allowbreak{}simulador/\allowbreak{}}), que percorre uma rota de \texttt{local\_\allowbreak{}id} reais e publica, a cada passagem, posição, velocidade, horário e ocorrência de frenagem brusca. O sketch do módulo para ESP32 (\texttt{embedded/\allowbreak{}esp32/\allowbreak{}antecipa\_\allowbreak{}modulo/\allowbreak{}}), com o mesmo payload, é opcional na demonstração. As mensagens vão ao broker Mosquitto (Tabela 7), e o serviço \texttt{ingestor} (paho-mqtt) assina \texttt{viario/\allowbreak{}telemetria} e grava cada mensagem no PostgreSQL, com reconexão automática.
+\begin{table}[H]
+\caption{Tópicos MQTT}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Tópico} & \textbf{Quem publica} & \textbf{Conteúdo} \\
+\hline
+\texttt{viario/\allowbreak{}telemetria} & Simulador ou ESP32 & Dispositivo, \texttt{local\_\allowbreak{}id}, \texttt{lat} e \texttt{lon}, horário, velocidade, frenagem brusca \\
+\texttt{viario/\allowbreak{}modelo/\allowbreak{}versao} & DAG de inferência & Versão e \texttt{run\_\allowbreak{}id} do modelo, data, nº de locais \\
+\texttt{viario/\allowbreak{}status/\allowbreak{}<serviço>} & Cada serviço & Status e horário \\
+\hline
+\end{tabularx}
+\end{table}
+
+Um veículo real conhece a própria posição (GPS), não o código da rua. Na demonstração, a rota pré-definida faz esse papel; num módulo real, seria preciso geocodificar os locais.
+\subsection{Orquestração com Apache Airflow}
+
+O fluxo é automatizado com o Apache Airflow 3 (LocalExecutor, metadados no PostgreSQL) em três DAGs, que já nascem ativas: numa subida do zero, ingestão, treino e scoring rodam em sequência, sem clique na interface:
+\begin{itemize}
+\item \textbf{\texttt{dag\_\allowbreak{}ingestao\_\allowbreak{}preparo}} (mensal): \texttt{baixar\_\allowbreak{}csvs} → \texttt{normalizar\_\allowbreak{}schema} → \texttt{limpar} → \texttt{construir\_\allowbreak{}local\_\allowbreak{}id} → \texttt{montar\_\allowbreak{}features} → \texttt{validar} → \texttt{publicar}. A tarefa \texttt{validar} falha a DAG se algum teste de linhas, nulos, datas ou vazamento não passar, e \texttt{publicar} emite o asset \texttt{features};
+\item \textbf{\texttt{dag\_\allowbreak{}treino}} (disparada pelo asset features ao fim da ingestão, ou manual): \texttt{carregar\_\allowbreak{}features} → \texttt{split\_\allowbreak{}temporal} → \texttt{treinar\_\allowbreak{}baseline} → \texttt{comparar\_\allowbreak{}modelos} → \texttt{otimizar} → \texttt{registrar\_\allowbreak{}campeao};
+\item \textbf{\texttt{dag\_\allowbreak{}scoring}} (semanal e logo após cada novo campeão, pelo asset modelo\_campeao): \texttt{carregar\_\allowbreak{}modelo} → \texttt{gerar\_\allowbreak{}inferencias} → \texttt{gravar\_\allowbreak{}scores} → \texttt{publicar\_\allowbreak{}aviso} (MQTT).
+\end{itemize}
+
+A Figura 5 mostra as três DAGs na interface do Airflow e o grafo da dag\_treino.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_airflow_dags.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_airflow_grafo_dag_treino.png}\hspace{2pt}%
+\caption{Airflow: lista das DAGs e grafo da dag\_treino}
+\end{figure}
+\subsection{Integração e API}
+
+A \texttt{dag\_\allowbreak{}scoring} carrega o modelo campeão do MLflow, gera as inferências para todos os locais, grava os scores no PostgreSQL e avisa por MQTT que há uma nova versão. A API, em FastAPI com entrada e saída validadas por Pydantic, expõe as rotas da Tabela 8, com documentação OpenAPI em \texttt{/\allowbreak{}docs}.
+\begin{table}[H]
+\caption{Rotas da API}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Rota} & \textbf{Retorno} \\
+\hline
+\texttt{GET /\allowbreak{}health} & Status da API, do banco e do MLflow \\
+\texttt{GET /\allowbreak{}locais} & Ranking por score, com filtros \texttt{bairro} e \texttt{limit} \\
+\texttt{GET /\allowbreak{}locais/\allowbreak{}\{local\_\allowbreak{}id\}} & Nome, histórico, score e principais atributos do local \\
+\texttt{POST /\allowbreak{}score} & Inferência sob demanda \\
+\texttt{GET /\allowbreak{}metrics} & Métricas do modelo em produção, do MLflow \\
+\texttt{GET /\allowbreak{}modelo} & Versão, \texttt{run\_\allowbreak{}id} e data de treino do modelo carregado \\
+\texttt{GET /\allowbreak{}indicadores} & Indicadores do Projeto 6 por ano: volume, vítimas, atropelamentos e usuários vulneráveis \\
+\hline
+\end{tabularx}
+\end{table}
+\subsection{Dashboard}
+
+O dashboard, em Streamlit, consome a API e o MQTT e tem cinco abas: \textbf{Visão geral} (total de acidentes, locais monitorados, locais em risco alto, última atualização e indicadores do Projeto 6); \textbf{Locais prioritários} (ranking por score, filtro por bairro e detalhe do local); \textbf{Métricas do modelo} (PR-AUC, Recall@k, matriz de confusão, curvas e comparação entre modelos, lidas do MLflow); \textbf{Telemetria} (velocidade média por local, passagens e frenagens, em tempo real); e \textbf{Saúde da solução} (status de cada serviço, última execução de cada DAG e versão do modelo em uso). A Figura 6 mostra quatro das abas.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_visao_geral.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_locais_prioritarios.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_metricas_modelo.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_telemetria.png}\hspace{2pt}%
+\caption{Dashboard: visão geral, locais prioritários, métricas do modelo e telemetria}
+\end{figure}
+\subsection{Conteinerização}
+
+A Tabela 9 lista os serviços do Docker Compose. Há healthcheck no PostgreSQL, no Mosquitto, no MLflow, nos três serviços do Airflow e na API, \texttt{depends\_\allowbreak{}on} esperando os serviços ficarem saudáveis, volumes nomeados e credenciais em \texttt{.env}, com \texttt{.env.example} versionado.
+\begin{table}[H]
+\caption{Serviços do Docker Compose}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Serviço} & \textbf{Papel} \\
+\hline
+\texttt{postgres} & Dados, metadados do Airflow e backend do MLflow \\
+\texttt{mosquitto} & Broker MQTT \\
+\texttt{mlflow} & Rastreamento de experimentos e Model Registry \\
+\texttt{airflow-init, airflow-api-server, airflow-scheduler, airflow-dag-processor} & Orquestração \\
+\texttt{api} & FastAPI \\
+\texttt{dashboard} & Streamlit \\
+\texttt{ingestor} & Assinante MQTT que grava a telemetria \\
+\texttt{simulador} & Sistema embarcado simulado \\
+\texttt{jupyter} & Notebooks (perfil \texttt{dev}) \\
+\texttt{tooling} & Testes (pytest) e exportação dos resultados (perfil tooling) \\
+\hline
+\end{tabularx}
+\end{table}
+\section{Limitações}
+\begin{itemize}
+\item \textbf{Chamados não são dados oficiais.} A base registra chamados da CTTU, que não batem com os relatórios do PSVR, e não inclui SAMU nem SDS.
+\item \textbf{Quebra de série em 2020.} Os registros sem vítima quase somem. O corte em 2021Q1 e os atributos relativos reduzem o efeito, sem eliminá-lo.
+\item \textbf{Hora ausente em 2022.} O perfil horário fica incompleto nesse ano.
+\item \textbf{Local definido por texto.} Uma avenida inteira dentro de um bairro vira um só local, e grafias diferentes do mesmo lugar podem virar locais distintos.
+\item \textbf{Sem dados de exposição.} Sem fluxo de veículos e pedestres, o modelo mede recorrência, não risco por viagem.
+\item \textbf{Locais sem histórico recente.} 315 dos 1.392 positivos da validação (23\%) vêm de locais sem nenhum acidente nos 4 trimestres anteriores, que nenhum modelo baseado nestas variáveis consegue distinguir.
+\item \textbf{Módulo veicular simulado.} A rota pré-definida substitui o GPS (Seção 5.2).
+\item \textbf{Alvo diferente do Projeto 6.} O alvo principal é acidente com vítima, não atropelamento, pelo volume de positivos (Seção 2.6).
+\end{itemize}
+\section{Conclusão e Trabalhos Futuros}
+
+O Random Forest, campeão do grupo, identifica os locais do Recife que terão acidente com vítima no trimestre seguinte com PR-AUC de 0,695 no teste de 2024, 0,048 acima da regra de recorrência que a CTTU já usa e 0,013 acima da Regressão Logística.
+
+Entre os modelos investigados, KNN, MLP, Árvore de Decisão e Random Forest superam a heurística de recorrência que representa a prática atual. Só o Random Forest supera a Regressão Logística em todos os folds temporais, por 0,02 a 0,03 de PR-AUC, nas configurações padrão e otimizada; no topo da lista, todos os métodos são equivalentes. Como trabalhos futuros, o grupo propõe geocodificar os locais para ligar um módulo veicular real (GPS) ao modelo; incluir dados de exposição e as bases do SAMU e da SDS; testar modelos fora da disciplina, com aval do professor; e monitorar a deriva dos dados com retreino automático.
+\begin{thebibliography}{}
+\bibitem[Akiba 2019]{ref0} Akiba, T., Sano, S., Yanase, T., Ohta, T. e Koyama, M. (2019). Optuna: A next-generation hyperparameter optimization framework. In Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery \& Data Mining, p. 2623–2631.
+
+\bibitem[Bergmeir 2012]{ref1} Bergmeir, C. e Benítez, J. M. (2012). On the use of cross-validation for time series predictor evaluation. Information Sciences, 191:192–213.
+
+\bibitem[Freund 1997]{ref2} Freund, Y. e Schapire, R. E. (1997). A decision-theoretic generalization of on-line learning and an application to boosting. Journal of Computer and System Sciences, 55(1):119–139.
+
+\bibitem[Grupo 3 2026]{ref3} Grupo 3 (2026). Entrevista com técnicos da CTTU. Projeto 6, CESAR School. Comunicação pessoal.
+
+\bibitem[Hastie 2009]{ref4} Hastie, T., Rosset, S., Zhu, J. e Zou, H. (2009). Multi-class AdaBoost. Statistics and Its Interface, 2(3):349–360.
+
+\bibitem[Pedregosa 2011]{ref5} Pedregosa, F. et al. (2011). Scikit-learn: Machine learning in Python. Journal of Machine Learning Research, 12:2825–2830.
+
+\bibitem[Prefeitura do Recife 2024]{ref6} Prefeitura do Recife (2024). Acidentes de trânsito com e sem vítimas. Portal de Dados Abertos do Recife. https://dados.recife.pe.gov.br/dataset/acidentes-de-transito-com-e-sem-vitimas
+
+\bibitem[Prefeitura do Recife 2026]{ref7} Prefeitura do Recife (2026). Programa de Segurança Viária do Recife 2026–2036. Secretaria de Ordem Pública e Segurança e CTTU. https://cttu.recife.pe.gov.br/sites/default/files/2026-06/PSVR\%20\%28REV07\%29\%20\_0.pdf.
+
+\bibitem[Saito 2015]{ref8} Saito, T. e Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. PLoS ONE, 10(3):e0118432.
+
+\bibitem[Zaharia 2018]{ref9} Zaharia, M. et al. (2018). Accelerating the machine learning lifecycle with MLflow. IEEE Data Engineering Bulletin, 41(4):39–45.
+\end{thebibliography}
+\clearpage
+\appendix
+\section*{Apêndice A. Investigação do AdaBoost}
+\addcontentsline{toc}{section}{Apêndice A. Investigação do AdaBoost}
+
+\textbf{Resultado:} na configuração do repositório, o AdaBoost não supera os pisos de comparação. O melhor AdaBoost encontrado tem PR-AUC de 0,542 ± 0,009 na validação cruzada temporal, contra 0,597 da Regressão Logística e 0,560 da heurística de recorrência. A causa é de configuração: o boosting para de treinar depois de poucos estimadores. Fonte: notebook \texttt{notebooks/\allowbreak{}modelo\_\allowbreak{}adaboost.ipynb}, resultados em \texttt{reports/\allowbreak{}experimentos/\allowbreak{}marina\_\allowbreak{}adaboost.csv} e figuras em \texttt{reports/\allowbreak{}figuras/\allowbreak{}adaboost/\allowbreak{}}.
+\subsection*{A.1. Configuração experimental}
+
+O objetivo foi avaliar o \texttt{AdaBoostClassifier} no alvo principal (\texttt{y\_\allowbreak{}vitima}), de forma comparável aos demais modelos do grupo, usando as mesmas funções de \texttt{src/\allowbreak{}modelagem}, sem alterá-las:
+\begin{itemize}
+\item \textbf{Dados:} tabela \texttt{features}, com treino em 2021–2022 (13.384 linhas, 1.673 locais, 14,9\% de positivos) e validação em 2023 (6.692 linhas, 20,8\% de positivos). O teste de 2024 não foi usado.
+\item \textbf{Validação cruzada temporal:} 4 folds com janela crescente, validando em 2022Q1, Q2, Q3 e Q4.
+\item \textbf{Métricas:} PR-AUC (principal), Recall@50, Recall@100 e ROC-AUC; semente 42.
+\item \textbf{Pisos:} a Regressão Logística padrão e a heurística de recorrência.
+\item \textbf{Escolha:} a melhor configuração é a de maior PR-AUC médio na validação cruzada temporal; a validação de 2023 só é reportada.
+\end{itemize}
+\subsection*{A.2. Resultados no alvo principal}
+\begin{table}[H]
+\caption{AdaBoost no alvo principal (\texttt{y\_\allowbreak{}vitima})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{CV estratificado PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Recall@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,560 ± 0,023 & 0,541 & 0,614 & 0,141 & 0,261 & 0,795 \\
+Regressão Logística (baseline) & 0,597 ± 0,023 & 0,578 & 0,658 & 0,141 & 0,264 & 0,818 \\
+AdaBoost padrão & 0,426 ± 0,021 & 0,402 & 0,480 & 0,091 & 0,188 & 0,775 \\
+AdaBoost otimizado & 0,542 ± 0,009 & 0,517 & 0,614 & 0,128 & 0,252 & 0,810 \\
+\hline
+\end{tabularx}
+\end{table}
+
+O AdaBoost otimizado recupera a maior parte da distância entre o padrão e os pisos (PR-AUC de 0,480 para 0,614 na validação), mas empata com a heurística e perde para a Regressão Logística em todas as métricas. Todos os modelos ficam bem acima da prevalência, que é o PR-AUC de uma ordenação aleatória (0,149 no treino e 0,208 na validação).
+\subsection*{A.3. Otimização de hiperparâmetros}
+
+A busca usou o Optuna (TPE, semente 42) com 40 trials no mesmo espaço do repositório: \texttt{n\_\allowbreak{}estimators} de 50 a 300, \texttt{learning\_\allowbreak{}rate} de 0,05 a 1,0 (escala log) e profundidade da árvore base de 1 a 4.
+\begin{itemize}
+\item \textbf{Melhor configuração:} \texttt{n\_\allowbreak{}estimators=150}, \texttt{learning\_\allowbreak{}rate≈0,060} e profundidade 1 (stumps), com PR-AUC de 0,542 na validação cruzada temporal, 0,116 acima do AdaBoost padrão.
+\item \textbf{Hiperparâmetro dominante:} o \texttt{learning\_\allowbreak{}rate} (correlação de Spearman de −0,751 com o PR-AUC). Os bons trials ficaram entre 0,05 e 0,08, colados no limite inferior do espaço, o que sugere que o ótimo pode estar fora dele. O espaço não foi ampliado para manter a comparabilidade.
+\item \textbf{10 × 40 trials:} os 40 trials renderam +0,0013 de PR-AUC em relação aos 10 do repositório, bem menos que o desvio entre folds, com custo 6 vezes maior (114 s contra 18 s). Na validação de 2023, as duas buscas dão o mesmo PR-AUC (0,614).
+\end{itemize}
+\subsection*{A.4. Diagnóstico}
+
+\textbf{O boosting para cedo.} Dos 200 estimadores pedidos no AdaBoost padrão, só 2 são ajustados; no otimizado, 13 de 150. A árvore base usa \texttt{class\_\allowbreak{}weight="balanced"}, que rebalanceia as classes a cada rodada e desfaz a repesagem do boosting. Depois de poucas rodadas, o erro ponderado chega a 0,5 e o algoritmo SAMME [Hastie et al. 2009] interrompe o ajuste. Com isso, o score do modelo padrão tem só 4 valores distintos na validação, e metade das linhas (3.318 de 6.692) fica empatada no mesmo valor. O ROC-AUC quase não sente esse problema, mas o PR-AUC e o Recall@k, que dependem da ordem no topo da lista, caem bastante.
+
+\textbf{Subajuste, não sobreajuste}. Na curva de aprendizado, o PR-AUC no treino (0,509 a 0,530) fica abaixo do PR-AUC na validação dos folds (0,522 a 0,557) em todos os tamanhos de amostra, e as duas curvas sobem juntas. O modelo, com 13 stumps, é simples demais (viés alto): o que falta é capacidade, que a parada precoce impede.
+
+\textbf{Estabilidade}. O AdaBoost otimizado é o modelo mais estável entre os folds (desvio de 0,009, contra 0,023 dos pisos), mas num nível mais baixo, entre 0,526 e 0,548. Com poucos valores de score distintos, o ranking muda pouco de um trimestre para outro.
+\subsection*{A.5. Importância dos atributos}
+
+O modelo otimizado usa só \textbf{5 dos 48 atributos} de entrada. A Tabela 11 mostra a queda de PR-AUC na validação de 2023 ao embaralhar cada um (importância por permutação).
+\begin{table}[H]
+\caption{Importância por permutação do AdaBoost otimizado}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Atributo} & \textbf{Queda de PR-AUC} \\
+\hline
+\texttt{rel\_\allowbreak{}acidentes\_\allowbreak{}4t} (participação do local nos acidentes da cidade, últimos 4 trimestres) & 0,107 \\
+\texttt{acidentes\_\allowbreak{}4t} & 0,039 \\
+\texttt{trimestres\_\allowbreak{}desde\_\allowbreak{}acidente\_\allowbreak{}vitima} & 0,032 \\
+\texttt{media\_\allowbreak{}pedestre} & 0,008 \\
+\texttt{frac\_\allowbreak{}madrugada} & 0,004 \\
+\hline
+\end{tabularx}
+\end{table}
+
+Os outros 43 atributos têm queda zero, e nenhuma variável categórica de via, contexto ou bairro entra. Os três primeiros são, em essência, a mesma informação da heurística de recorrência, o que explica o empate entre os dois na validação.
+\subsection*{A.6. Análise de erros}
+
+No limiar escolhido (0,41), houve 528 falsos positivos e 593 falsos negativos na validação. Os falsos positivos são locais com histórico alto (de 3 a 12 acidentes com vítima nos 4 trimestres anteriores, como a Rua Imperial, em São José) que não tiveram acidente com vítima no trimestre seguinte. Os falsos negativos são locais com zero acidentes nos 4 trimestres anteriores, que recebem o menor score possível: o modelo não consegue antecipar o primeiro acidente de um local “quieto”. Como o score tem poucos valores distintos, 61 negativos empatam no maior score e 177 positivos no menor.
+\subsection*{A.7. Alvo secundário: atropelamento}
+
+A melhor configuração, escolhida em \texttt{y\_\allowbreak{}vitima}, foi reavaliada em \texttt{y\_\allowbreak{}atropelamento}, que tem poucos positivos (313 no treino, 151 na validação, 2,3\% das linhas).
+\begin{table}[H]
+\caption{AdaBoost no alvo secundário (\texttt{y\_\allowbreak{}atropelamento})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,318 ± 0,016 & 0,290 & 0,424 & 0,828 \\
+Regressão Logística & 0,303 ± 0,018 & 0,278 & 0,418 & 0,823 \\
+AdaBoost padrão & 0,140 ± 0,016 & 0,127 & 0,268 & 0,825 \\
+AdaBoost otimizado & 0,190 ± 0,025 & 0,141 & 0,293 & 0,828 \\
+\hline
+\end{tabularx}
+\end{table}
+
+Neste alvo, a heurística é a melhor, e o AdaBoost fica cerca de 0,13 abaixo dela em PR-AUC. O ROC-AUC do AdaBoost empata com os demais: ele separa bem os locais de risco baixo, mas o topo da lista tem muitos empates. Não houve busca própria para este alvo.
+
+\textbf{A.8. Variante exploratória sem} \texttt{class\_\allowbreak{}weight} \textbf{na árvore base}
+
+Para confirmar a causa da parada precoce, a mesma configuração foi rodada com a árvore base \textbf{sem} \texttt{class\_\allowbreak{}weight}. A variante ajusta todos os estimadores pedidos, o score passa a ter de 1.222 a 2.733 valores distintos, e o PR-AUC sobe para 0,603–0,607 na validação cruzada temporal e 0,663–0,664 na validação de 2023, no nível da Regressão Logística. O resultado é exploratório: a variante está fora do espaço de busca combinado e não entra nas tabelas nem na escolha do modelo. Ele indica que a limitação vem da combinação \texttt{class\_\allowbreak{}weight} + SAMME, e não do AdaBoost em si.
+\subsection*{A.9. Conclusão}
+\begin{enumerate}
+\item Na configuração do repositório, o AdaBoost \textbf{perde para a Regressão Logística} (−0,055 de PR-AUC na validação cruzada temporal) e \textbf{não supera a heurística de recorrência} (−0,018 na validação cruzada e empate na validação de 2023).
+\item A causa é a parada precoce do boosting, provocada pelo \texttt{class\_\allowbreak{}weight="balanced"} na árvore base: o modelo vira poucos stumps sobre o histórico recente do local, com subajuste.
+\item Aumentar a busca de 10 para 40 trials não melhorou o resultado; o limite está na configuração e no espaço de busca.
+\item \textbf{Recomendação:} revisar a configuração do AdaBoost em \texttt{pipeline.modelos()} e o limite inferior do \texttt{learning\_\allowbreak{}rate}.
+\end{enumerate}
+\section*{Apêndice B. Investigação do KNN}
+\addcontentsline{toc}{section}{Apêndice B. Investigação do KNN}
+
+\textbf{Resultado:} o KNN empata com a Regressão Logística e supera a heurística de recorrência em PR-AUC. A melhor configuração (k = 221, pesos pela distância) tem PR-AUC de 0,605 ± 0,020 na validação cruzada temporal, contra 0,597 da Regressão Logística e 0,560 da heurística. No topo da lista (Recall@50 e Recall@100), os três empatam. Fonte: notebook \texttt{notebooks/\allowbreak{}modelo\_\allowbreak{}knn.ipynb}, resultados em \texttt{reports/\allowbreak{}experimentos/\allowbreak{}marina\_\allowbreak{}knn.csv} e figuras em \texttt{reports/\allowbreak{}figuras/\allowbreak{}knn/\allowbreak{}}.
+\subsection*{B.1. Configuração experimental}
+
+A mesma do Apêndice A. O pré-processamento padroniza as variáveis numéricas, o que é essencial no KNN, porque a distância euclidiana soma todas as 142 colunas geradas.
+\subsection*{B.2. Resultados no alvo principal}
+\begin{table}[H]
+\caption{KNN no alvo principal (\texttt{y\_\allowbreak{}vitima})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{CV estratificado PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Recall@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,560 ± 0,023 & 0,541 & 0,614 & 0,141 & 0,261 & 0,795 \\
+Regressão Logística (baseline) & 0,597 ± 0,023 & 0,578 & 0,658 & 0,141 & 0,264 & 0,818 \\
+KNN padrão (k = 50) & 0,597 ± 0,020 & 0,573 & 0,656 & 0,139 & 0,258 & 0,827 \\
+KNN otimizado (k = 221) & 0,605 ± 0,020 & 0,581 & 0,654 & 0,140 & 0,262 & 0,826 \\
+\hline
+\end{tabularx}
+\end{table}
+\begin{itemize}
+\item \textbf{Contra a Regressão Logística: empate.} O KNN otimizado tem +0,008 de PR-AUC na validação cruzada temporal, menos que o desvio entre folds (0,020), e −0,004 na validação de 2023. Ele fica acima da Regressão Logística nos 4 folds, mas por apenas 0,003 a 0,012.
+\item \textbf{Contra a heurística: ganho em PR-AUC.} +0,045 na validação cruzada temporal e +0,040 na validação, acima nos 4 folds.
+\item \textbf{A otimização não melhorou a validação:} o padrão dá 0,656 e o otimizado, 0,654. O ganho da busca aparece só na validação cruzada, onde ela foi feita.
+\item \textbf{Temporal × estratificado:} o k-fold estratificado deu PR-AUC um pouco menor (−0,024), como no AdaBoost, pela prevalência dos trimestres de validação (Seção 3.1).
+\end{itemize}
+\subsection*{B.3. Teto do Recall@50}
+
+O Recall@50 é calculado por trimestre. Os trimestres de 2023 têm de 269 a 391 positivos, e o teto do Recall@50 na validação é 0,147 (média dos trimestres, calculada no notebook do MLP). Todos os modelos ficam entre 0,139 e 0,141, a cerca de 96\% do teto: a precisão@50 é 0,965 em qualquer dos modelos. O mesmo vale, em menor grau, para o Recall@100 (teto de 0,294; modelos entre 0,258 e 0,264). Os locais mais óbvios são encontrados por qualquer método, inclusive a heurística.
+\subsection*{B.4. Otimização de hiperparâmetros}
+
+Optuna (TPE, semente 42) com 40 trials no espaço do repositório: \texttt{n\_\allowbreak{}neighbors} de 10 a 300 (escala log) e \texttt{weights} uniforme ou pela distância.
+\begin{itemize}
+\item \textbf{Melhor configuração:} k = 221 com \texttt{weights="distance"} (PR-AUC 0,6050). Os 10 melhores trials ficaram todos entre 0,604 e 0,605, com k de 110 a 288 e pesos pela distância.
+\item \textbf{Pesos pela distância são melhores em todo o espaço:} média de 0,600 em 28 trials, contra 0,583 em 12 trials com pesos uniformes.
+\item \textbf{Borda do espaço:} o melhor k fica perto do limite superior (300), mas num platô; é pouco provável que k > 300 mude o resultado.
+\item \textbf{10 × 40 trials:} a busca de 10 trials já achou 0,6045 (k = 110). Os 40 trials renderam +0,0005, com custo 4,5 vezes maior (46 s contra 10 s). Na validação, as duas dão 0,654.
+\end{itemize}
+\subsection*{B.5. Viés e variância: o efeito de k}
+\begin{table}[H]
+\caption{PR-AUC médio na validação cruzada temporal em função de k}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{k} & \textbf{Pesos pela distância} & \textbf{Pesos uniformes} \\
+\hline
+5 & 0,503 & 0,466 \\
+10 & 0,556 & 0,522 \\
+25 & 0,584 & 0,562 \\
+50 & 0,597 & 0,583 \\
+100 & 0,603 & 0,596 \\
+200 & 0,604 & 0,599 \\
+300 & 0,604 & 0,600 \\
+\hline
+\end{tabularx}
+\end{table}
+
+Com k pequeno, a variância é alta: o score depende de poucos vizinhos e fica abaixo até da heurística (0,560). O desempenho melhora até k ≈ 100 e depois fica estável. O lado do viés não aparece até k = 300 (2,2\% do treino), o que é coerente com o sinal vir de poucas variáveis de histórico, que formam regiões grandes no espaço dos atributos.
+\subsection*{B.6. Empates no score}
+
+Com pesos uniformes, o score do KNN é a fração de vizinhos positivos e só assume k + 1 valores. Com k = 5, 70\% das linhas da validação empatam em zero, e em média 53,5 linhas por trimestre empatam com o 50º colocado, o que torna o Recall@50 dependente da ordem das linhas. Com pesos pela distância, o score é praticamente contínuo (6.117 valores distintos em 6.692 linhas com k = 50) e, a partir de k = 10, não há empate no corte do 50º.
+\subsection*{B.7. Diagnóstico e custo}
+
+\textbf{O PR-AUC de 1,000 no treino não é sobreajuste.} Com pesos pela distância, cada linha do treino é vizinha de si mesma a distância zero e recebe o próprio rótulo. Excluindo o próprio ponto, o PR-AUC no treino é 0,576, abaixo da validação cruzada (0,605). A curva de aprendizado sobe pouco (0,596 → 0,603) e estabiliza. O desvio entre folds é 0,020, e os modelos sobem e descem juntos (2022Q4 é o trimestre mais fácil para todos).
+
+\textbf{Custo}. O \texttt{fi}t só guarda o treino (0,14 s, contra 2,2 s da Regressão Logística), mas prever as 6.692 linhas da validação leva 0,91 s, cerca de 12 vezes mais que a Regressão Logística, e o tempo cresce quase linearmente com o tamanho do treino. Nesta escala, a inferência semanal de 1.673 locais é trivial; o custo pesa na importância por permutação (231 s).
+\subsection*{B.8. Importância dos atributos e erros}
+
+As quedas na importância por permutação são \textbf{pequenas e espalhadas}: a maior é 0,012 (\texttt{acidentes\_\allowbreak{}vitima\_\allowbreak{}4t}), e 40 dos 48 atributos têm queda positiva. O topo é histórico recente do local, a mesma informação da heurística; fora dele aparecem \texttt{tem\_\allowbreak{}semaforo} (0,008), \texttt{media\_\allowbreak{}onibus}, \texttt{media\_\allowbreak{}moto} e \texttt{frac\_\allowbreak{}madrugada}. Sete atributos têm queda negativa e só acrescentam ruído à distância, o que sugere que uma seleção de atributos poderia ajudar.
+
+No limiar escolhido (0,23), houve 560 falsos positivos e 586 falsos negativos. Os falsos positivos são locais com histórico alto (de 6 a 18 acidentes com vítima nos 4 trimestres anteriores), como a Rua Imperial (São José), a Rua Manuel de Medeiros (Dois Irmãos) e a Av. Governador Agamenon Magalhães (Boa Vista). Os falsos negativos são locais sem nenhum acidente nos 4 trimestres anteriores: \textbf{315 dos 1.392 positivos da validação (23\%}), um limite dos dados e não do KNN.
+\subsection*{B.9. Alvo secundário: atropelamento}
+\begin{table}[H]
+\caption{KNN no alvo secundário (\texttt{y\_\allowbreak{}atropelamento})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Recall@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,318 ± 0,016 & 0,290 & 0,424 & 0,562 & 0,828 \\
+Regressão Logística & 0,303 ± 0,018 & 0,278 & 0,418 & 0,558 & 0,823 \\
+KNN padrão & 0,313 ± 0,020 & 0,309 & 0,439 & 0,597 & 0,835 \\
+KNN otimizado & 0,332 ± 0,026 & 0,309 & 0,425 & 0,597 & 0,840 \\
+\hline
+\end{tabularx}
+\end{table}
+
+O KNN otimizado tem o maior PR-AUC na validação cruzada (+0,014 sobre a heurística) e na validação (+0,019), mas as diferenças são menores que o desvio entre folds, com só 35 a 48 positivos por trimestre: \textbf{não são conclusivas}. O que se pode afirmar é que a direção é a mesma nos dois recortes e que o KNN não perde para os pisos neste alvo.
+\subsection*{B.10. Conclusão}
+\begin{enumerate}
+\item O KNN \textbf{empata com a Regressão Logística} (+0,008 de PR-AUC na validação cruzada temporal, dentro do desvio entre folds) e \textbf{supera a heurística de recorrência} (+0,045), nos 4 folds.
+\item No topo da lista, KNN, Regressão Logística e heurística são equivalentes, porque o Recall@50 está perto do teto no alvo principal.
+\item Pesos pela distância e k entre 100 e 300 são a melhor região; a busca de 10 trials do repositório já é suficiente.
+\item Não há sobreajuste; o custo do KNN está na predição, mas é irrelevante nesta escala.
+\item O empate com a Regressão Logística pesa a favor dela pela interpretabilidade e pelo custo; a decisão final deve seguir a rodada oficial.
+\end{enumerate}
+\section*{Apêndice C. Investigação do MLP}
+\addcontentsline{toc}{section}{Apêndice C. Investigação do MLP}
+
+\textbf{Resultado:} o MLP tem o maior PR-AUC dos três modelos na validação cruzada temporal (0,613 na melhor configuração; 0,609 ± 0,005 na média de 5 sementes), mas a vantagem sobre a Regressão Logística (0,597) não é conclusiva: ela é menor que o desvio entre folds e se inverte na validação de 2023 (0,651 contra 0,658). Contra a heurística de recorrência, a vantagem é clara. Fonte: notebook \texttt{notebooks/\allowbreak{}modelo\_\allowbreak{}mlp.ipynb}, resultados em \texttt{reports/\allowbreak{}experimentos/\allowbreak{}marina\_\allowbreak{}mlp.csv} e figuras em \texttt{reports/\allowbreak{}figuras/\allowbreak{}mlp/\allowbreak{}}.
+\subsection*{C.1. Configuração experimental}
+
+A mesma dos Apêndices A e B. Por causa do teto do Recall@50 (Apêndice B.3), este experimento também mediu a precisão@50 e @100 e o teto exato do Recall@k. A configuração padrão do repositório é uma rede com camadas ocultas de 64 e 32 neurônios, \texttt{alpha=1e-3} e parada antecipada (\texttt{early\_\allowbreak{}stopping=True}).
+\subsection*{C.2. Resultados no alvo principal}
+\begin{table}[H]
+\caption{MLP no alvo principal (\texttt{y\_\allowbreak{}vitima})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{CV estrat. PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Prec.\allowbreak{}@50} & \textbf{Val. Prec.\allowbreak{}@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,560 ± 0,023 & 0,541 & 0,614 & 0,141 & 0,965 & 0,895 & 0,795 \\
+Regressão Logística (baseline) & 0,597 ± 0,023 & 0,578 & 0,658 & 0,141 & 0,965 & 0,907 & 0,818 \\
+MLP padrão (64-32) & 0,596 ± 0,029 & 0,579 & 0,661 & 0,141 & 0,965 & 0,907 & 0,825 \\
+MLP otimizado (128-64) & 0,613 ± 0,022 & 0,566 & 0,651 & 0,140 & 0,960 & 0,898 & 0,815 \\
+\hline
+\end{tabularx}
+\end{table}
+\begin{itemize}
+\item \textbf{O MLP padrão empata com a Regressão Logística} em tudo: −0,001 de PR-AUC na validação cruzada e +0,003 na validação.
+\item \textbf{O MLP otimizado ganha na validação cruzada (+0,016) e perde na validação (−0,007).} Ele nunca perde da Regressão Logística fold a fold (+0,038, +0,013, 0,000 e +0,014), mas mais da metade da vantagem vem de um único fold (2022Q1).
+\item \textbf{Contra a heurística}, os dois MLPs ganham +0,036 a +0,053 de PR-AUC na validação cruzada e +0,037 a +0,047 na validação.
+\item \textbf{A precisão@k confirma o teto do topo da lista:} precisão@50 de 0,965 nos três melhores; no top-100, 0,907 para o MLP padrão e a Regressão Logística, contra 0,895 da heurística, cerca de 1 acerto a mais por trimestre.
+\end{itemize}
+\subsection*{C.3. Otimização de hiperparâmetros}
+
+Optuna (TPE, semente 42) com 40 trials no espaço do repositório: arquitetura \texttt{32}, \texttt{64}, \texttt{64-32} ou \texttt{128-64}; \texttt{alpha} de 1e-5 a 1e-1; e \texttt{learning\_\allowbreak{}rate\_\allowbreak{}init} de 1e-4 a 1e-2.
+\begin{itemize}
+\item \textbf{Melhor configuração:} \texttt{128-64}, \texttt{alpha≈0,0023} e \texttt{learning\_\allowbreak{}rate\_\allowbreak{}init≈0,0074}, com PR-AUC de 0,613. Nenhum trial ficou abaixo da heurística, e 33 dos 40 ficaram acima da Regressão Logística.
+\item \textbf{Bordas do espaço:} o melhor \texttt{learning\_\allowbreak{}rate\_\allowbreak{}init} está colado no limite superior, e a melhor arquitetura é a maior opção disponível. Isso não foi testado além do espaço, para manter a comparabilidade.
+\item \textbf{10 × 40 trials:} os 40 trials renderam +0,003 na validação cruzada, com custo 5 vezes maior (296 s contra 57 s). Na validação de 2023, a configuração dos 40 trials foi \textbf{pior} que a dos 10 (0,651 contra 0,660): buscar mais passou a ajustar a escolha ao ruído dos folds.
+\end{itemize}
+\subsection*{C.4. Sensibilidade à semente}
+
+O MLP depende da semente aleatória (inicialização dos pesos, ordem dos lotes e sorteio da validação interna). A melhor configuração foi treinada com 5 sementes (Tabela 17).
+\begin{table}[H]
+\caption{Sensibilidade do MLP otimizado à semente}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{} & \textbf{CV temporal PR-AUC} & \textbf{Val. PR-AUC} \\
+\hline
+MLP otimizado, média de 5 sementes & 0,609 ± 0,005 & 0,653 ± 0,005 \\
+Amplitude entre sementes & 0,600 a 0,613 & 0,648 a 0,662 \\
+Regressão Logística (determinística) & 0,597 & 0,658 \\
+Diferença MLP − Regressão Logística & +0,011 & −0,005 \\
+Diferença MLP − heurística & +0,048 & +0,039 \\
+\hline
+\end{tabularx}
+\end{table}
+
+A semente 42, usada na busca, foi a melhor das cinco na validação cruzada: parte do valor do melhor trial é sorte da semente. Na média das sementes, a vantagem sobre a Regressão Logística cai para +0,011 na validação cruzada e fica negativa na validação. \textbf{Nenhuma das duas sustenta que o MLP seja melhor que a Regressão Logística}. Contra a heurística, a vantagem é de 8 a 10 vezes o desvio entre sementes.
+\subsection*{C.5. A parada antecipada decide o modelo}
+
+O achado principal deste experimento é que \textbf{o modelo devolvido é o da 1ª época}. A perda no treino cai de 0,322 para 0,230 em 12 épocas, mas a acurácia na validação interna é máxima logo na 1ª época e depois só cai. O \texttt{early\_\allowbreak{}stopping} espera 10 épocas sem melhora, para e devolve os pesos da 1ª. O mesmo acontece em dois dos quatro folds do MLP padrão. Há dois problemas nesse critério: ele mede acurácia (entre 0,88 e 0,89, pouco acima dos 0,85 de um modelo que sempre diz “sem acidente”), não PR-AUC; e sorteia 10\% do treino ao acaso, sem respeitar o tempo. Isso fica dentro do treino de cada fold, então não invalida a validação cruzada temporal, mas a decisão de parada mistura trimestres.
+\subsection*{C.6. Regularização, arquitetura e diagnóstico}
+
+\textbf{O} \texttt{alpha} \textbf{quase não importa:} de 1e-5 a 1e-1, o PR-AUC da validação cruzada fica entre 0,610 e 0,612. Como o ajuste para na 1ª época, a penalidade L2 não tem tempo de agir: quem regulariza o MLP é a parada antecipada. Com \texttt{alpha=1e-2}, o ajuste foi até a 18ª época, o PR-AUC do treino subiu para 0,674 e o da validação caiu para 0,640, o lado da variância.
+
+\textbf{Arquitetura}: com o resto fixo, a validação cruzada vai de 0,597 (\texttt{6}4) a 0,613 (\texttt{128-6}4). Multiplicar os pesos por 6 (de 4.609 para 26.625) rende +0,011 na validação cruzada e nada na validação de 2023.
+
+\textbf{Diagnóstico}: no treino inteiro, o MLP otimizado tem PR-AUC de 0,608, abaixo da própria validação cruzada (0,613) e perto da Regressão Logística (0,595). Não há sobreajuste; com a parada na 1ª época, a rede se comporta quase como um modelo linear. A curva de aprendizado ainda sobe (0,584 → 0,595 → 0,611). O custo de ajuste e predição é o da Regressão Logística; o custo do MLP está na busca (4,9 min para 40 trials).
+\subsection*{C.7. Importância dos atributos e erros}
+
+O MLP depende sobretudo da recorrência: \texttt{acidentes\_\allowbreak{}4t} (queda de 0,037), \texttt{acidentes\_\allowbreak{}vitima\_\allowbreak{}4t} (0,014) e as duas participações relativas de 4 trimestres (0,014 e 0,011) respondem por 0,076 das 0,110 de queda somada dos 15 primeiros atributos. Depois vêm \texttt{tem\_\allowbreak{}semaforo} (0,009), a divisão da via e o cruzamento registrado. Os maiores falsos positivos são vias com histórico alto, como a Av. Norte Miguel Arraes de Alencar e a Av. Agamenon Magalhães; os maiores falsos negativos têm histórico zero e ficam, em boa parte, em ruas do centro (São José, Santo Antônio, Santo Amaro).
+\subsection*{C.8. Alvo secundário: atropelamento}
+\begin{table}[H]
+\caption{MLP no alvo secundário (\texttt{y\_\allowbreak{}atropelamento})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Precisão@50} \\
+\hline
+Heurística de recorrência & 0,318 ± 0,016 & 0,290 & 0,424 & 0,320 \\
+Regressão Logística & 0,303 ± 0,018 & 0,278 & 0,418 & 0,315 \\
+MLP padrão & 0,270 ± 0,035 & 0,279 & 0,459 & 0,345 \\
+MLP otimizado & 0,230 ± 0,090 & 0,262 & 0,401 & 0,300 \\
+\hline
+\end{tabularx}
+\end{table}
+
+Nenhuma variante do MLP supera a heurística em PR-AUC. O MLP otimizado é instável (desvio entre folds de 0,090, quatro vezes o dos pisos), puxado pelo fold 2022Q1, em que fez 0,084. O MLP padrão tem o melhor topo da lista, mas a diferença para a heurística é de cerca de 1 acerto em 50 por trimestre. Neste alvo, o teto do Recall@k é 1, e o teto da precisão@50 é 0,755.
+\subsection*{C.9. Conclusão}
+\begin{enumerate}
+\item O MLP \textbf{empata com a Regressão Logística} no alvo principal e \textbf{supera a heurística} com folga.
+\item A parada antecipada por acurácia devolve o modelo da 1ª época e funciona como a principal regularização; a rede se comporta quase como um modelo linear.
+\item A melhor configuração da busca foi favorecida pela semente: escolher o MLP só pelo valor máximo da busca superestima o seu desempenho.
+\item No atropelamento, o MLP não ganha da heurística e o otimizado é instável.
+\item \textbf{Recomendação:} testar o MLP sem \texttt{early\_\allowbreak{}stopping}, controlando o número de épocas pela validação cruzada temporal, e avaliar sempre com mais de uma semente.
+\end{enumerate}
+\section*{Apêndice D. Investigação da Árvore de Decisão}
+\addcontentsline{toc}{section}{Apêndice D. Investigação da Árvore de Decisão}
+
+\textbf{Resultado:} a melhor Árvore de Decisão (\texttt{max\_\allowbreak{}depth=8}, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=125}) tem PR-AUC de 0,586 ± 0,024 na validação cruzada temporal: abaixo da Regressão Logística (0,597) nos 4 folds e acima da heurística de recorrência (0,560) nos 4. Ela não serve como modelo de produção, mas é o modelo que melhor explica o problema, porque suas regras mostram que o risco é, antes de tudo, recorrência. O Random Forest padrão, rodado como referência, foi o melhor modelo desta investigação (0,619); o estudo completo dele está no Apêndice E. Fonte: notebook \texttt{notebooks/\allowbreak{}modelo\_\allowbreak{}arvore\_\allowbreak{}decisao.ipynb}, resultados em \texttt{reports/\allowbreak{}experimentos/\allowbreak{}marina\_\allowbreak{}arvore\_\allowbreak{}decisao.csv} e figuras em \texttt{reports/\allowbreak{}figuras/\allowbreak{}arvore\_\allowbreak{}decisao/\allowbreak{}}.
+\subsection*{D.1. Configuração experimental}
+
+A mesma dos Apêndices A a C. A configuração padrão do repositório é \texttt{max\_\allowbreak{}depth=6}, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=50} e \texttt{class\_\allowbreak{}weight="balanced"}. A árvore não precisa da padronização, porque o \texttt{StandardScaler} não muda a ordem dos valores, mas o pipeline do repositório foi mantido para a comparação ser a mesma; nas regras da Seção D.6, os cortes voltam para a unidade original.
+\subsection*{D.2. Resultados no alvo principal}
+\begin{table}[H]
+\caption{Árvore de Decisão no alvo principal (\texttt{y\_\allowbreak{}vitima}), com o Random Forest padrão como referência}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{CV estrat. PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Prec.\allowbreak{}@50} & \textbf{Val. Prec.\allowbreak{}@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,560 ± 0,023 & 0,541 & 0,614 & 0,141 & 0,965 & 0,895 & 0,795 \\
+Regressão Logística (baseline) & 0,597 ± 0,023 & 0,578 & 0,658 & 0,141 & 0,965 & 0,907 & 0,818 \\
+Árvore padrão & 0,574 ± 0,027 & 0,557 & 0,628 & 0,136 & 0,935 & 0,890 & 0,811 \\
+Árvore otimizada (8, 125) & 0,586 ± 0,024 & 0,563 & 0,645 & 0,140 & 0,960 & 0,900 & 0,817 \\
+Random Forest padrão (referência) & 0,619 ± 0,024 & 0,598 & 0,674 & 0,142 & 0,970 & 0,907 & 0,835 \\
+\hline
+\end{tabularx}
+\end{table}
+\begin{itemize}
+\item \textbf{Contra a Regressão Logística, a árvore perde por pouco e de forma consistente:} −0,011 de PR-AUC na validação cruzada e −0,013 na validação de 2023, com perda nos 4 folds (−0,007 a −0,016). A diferença é menor que o desvio entre folds, mas o sinal é o mesmo em todos, e a semente não muda a validação cruzada (D.5).
+\item \textbf{Contra a heurística, o ganho é real e modesto:} +0,026 na validação cruzada e +0,031 na validação, acima nos 4 folds (+0,018 a +0,036). A árvore padrão perde da heurística em 2022Q1.
+\item \textbf{ROC-AUC e PR-AUC discordam:} a árvore padrão tem ROC-AUC de 0,822 na validação cruzada, acima da Regressão Logística (0,816), mas PR-AUC menor. Ela separa bem os locais de risco baixo, mas ordena pior o topo da lista.
+\item \textbf{Temporal × estratificado:} o k-fold estratificado deu PR-AUC de 0,017 a 0,024 menor, como nos outros modelos.
+\end{itemize}
+\subsection*{D.3. Otimização de hiperparâmetros}
+
+Optuna (TPE, semente 42) com 40 trials no espaço do repositório: \texttt{max\_\allowbreak{}depth} de 2 a 12 e \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf} de 5 a 300 (escala log).
+\begin{itemize}
+\item \textbf{Melhor configuração:} \texttt{max\_\allowbreak{}depth=8} e \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=125}, com PR-AUC de 0,586. Os 10 melhores trials ficaram entre 0,581 e 0,586, um platô largo. Nenhum dos 40 passou da Regressão Logística, e 14 ficaram abaixo da heurística, puxados pelas árvores rasas (com \texttt{max\_\allowbreak{}depth=2}, a média foi 0,477).
+\item \textbf{Bordas do espaço:} o melhor ponto não encosta na borda (\texttt{max\_\allowbreak{}depth} na posição 0,60 e \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf} na posição 0,79 em escala log), e o espaço não foi ampliado.
+\item \textbf{10 × 40 trials:} os 40 trials renderam +0,0057 na validação cruzada (o desvio entre folds é 0,024) e +0,011 na validação (0,645 contra 0,634), em 27,4 s contra 6,7 s. Ao contrário do MLP, a busca maior também foi melhor na validação, mas nenhuma das duas alcança a Regressão Logística.
+\end{itemize}
+\subsection*{D.4. Viés e variância}
+
+\textbf{Quem regulariza a árvore é o} \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf}\textbf{, não o} \texttt{max\_\allowbreak{}depth}\textbf{.} Com folhas de 125 linhas, a profundidade só reduz o viés: o PR-AUC da validação cruzada sobe de 0,477 (profundidade 2) para 0,586 (8) e para de subir. Sem limite de profundidade, a árvore para sozinha em 81 folhas e profundidade 13, com 0,587. A Tabela 20 mostra o efeito do tamanho mínimo da folha com \texttt{max\_\allowbreak{}depth=8}.
+\begin{table}[H]
+\caption{Efeito de \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf} na Árvore de Decisão (\texttt{max\_\allowbreak{}depth=8}, PR-AUC)}
+\centering\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{min\_samples\_leaf} & \textbf{Treino} & \textbf{CV temporal} & \textbf{Treino − CV} \\
+\hline
+5 & 0,648 & 0,523 & +0,125 \\
+10 & 0,655 & 0,542 & +0,113 \\
+20 & 0,642 & 0,552 & +0,091 \\
+50 & 0,635 & 0,573 & +0,062 \\
+75 & 0,620 & 0,580 & +0,040 \\
+100 & 0,613 & 0,580 & +0,033 \\
+150 & 0,597 & 0,581 & +0,017 \\
+200 & 0,586 & 0,576 & +0,010 \\
+300 & 0,569 & 0,555 & +0,015 \\
+\hline
+\end{tabularx}
+\end{table}
+
+Abaixo de cerca de 75 linhas por folha, o sobreajuste aparece: o treino sobe e a validação cruzada cai. Com 200 e 300 linhas, os dois caem juntos, o lado do viés. No extremo, com folhas de 5 linhas e sem limite de profundidade, a árvore chega a 895 folhas, PR-AUC de 0,887 no treino e de 0,397 na validação cruzada.
+
+Na melhor configuração não há sobreajuste relevante: a curva de aprendizado ainda sobe (0,533, 0,551 e 0,581 com 33\%, 66\% e 100\% do treino), e treino e validação andam juntos. A árvore se ajusta ao treino um pouco mais que a Regressão Logística (0,604 contra 0,595) e generaliza menos (0,586 contra 0,597): com o mesmo nível de ajuste, uma função em degraus de 59 folhas ordena os locais pior que uma combinação linear de todas as colunas.
+\subsection*{D.5. Empates no score e sensibilidade à semente}
+
+O score da árvore é a proporção de positivos da folha, então só há um valor por folha: 58 valores distintos nas 6.692 linhas da validação. No corte do 50º colocado de cada trimestre, a folha empatada (score 0,97) é quase só de positivos (de 22 em 25 a 36 em 38), e o Recall@50 da árvore otimizada fica entre 0,138 e 0,141 conforme a ordem dos empatados. Na árvore padrão, com 24,5 linhas empatadas por trimestre em média, ele vai de 0,129 a 0,141: a diferença para os pisos na Tabela 19 cabe inteira na ordem dos empates. No atropelamento, o efeito é grande (D.8).
+
+Com 5 sementes, as árvores ajustadas no treino inteiro não são idênticas, porque a semente desempata divisões de mesma melhora, mas o PR-AUC da validação cruzada é o mesmo em todas (0,586) e o da validação vai de 0,643 a 0,645. O resultado da árvore não depende de sorte de semente.
+\subsection*{D.6. Interpretabilidade}
+
+O principal atributo, \texttt{rel\_\allowbreak{}acidentes\_\allowbreak{}4t}, é a fração dos acidentes da cidade nos últimos 4 trimestres que caiu no local. Convertidos para número de acidentes em 2021–2022, os cortes da árvore equivalem a cerca de 2, 4 e 5 a 6 acidentes no último ano. O primeiro corte separa os locais com até 1 acidente no ano (81,1\% das linhas do treino, com 7,2\% de acidente com vítima no trimestre seguinte; 11,6\% em 2023) dos demais (47,9\%; 62,3\% em 2023). Com cerca de 4 acidentes ou mais no ano, a taxa sobe para 69,8\% no treino e 86,4\% em 2023.
+
+As regras das folhas de maior risco, em linguagem simples (taxa real de acidente com vítima no trimestre seguinte, no treino de 2021–2022 e na validação de 2023):
+\begin{enumerate}
+\item Local com \textbf{10 ou mais acidentes no último ano e 9 ou mais no último semestre}: 97,8\% no treino e 97,0\% em 2023.
+\item Local com \textbf{10 ou mais acidentes no último ano}, mas menos de 9 no último semestre: 84,8\% e 94,4\%.
+\item Local com \textbf{cerca de 5 a 9 acidentes no ano}: de 65,6\% a 77,2\% no treino e de 80,8\% a 82,4\% em 2023, com a taxa maior quando mais de 18\% dos acidentes do local caem no fim de semana.
+\item Local com \textbf{cerca de 4 a 5 acidentes no ano}, sem ciclista envolvido no histórico e num bairro com até 14 acidentes no último trimestre: 61,4\% e 79,2\%.
+\end{enumerate}
+
+Juntas, as 5 folhas de maior score cobrem 6,4\% das linhas de 2023, com taxa de 89,9\%, contra uma prevalência de 20,8\%. As regras se mantêm no ano seguinte: a correlação de Spearman entre a taxa de cada folha no treino e em 2023 é de 0,873 (folhas com pelo menos 30 linhas na validação). No outro extremo, as duas folhas de score zero, só com locais sem histórico, tiveram 8,3\% e 9,9\% em 2023: o “risco zero” do treino não se confirma.
+
+\textbf{Importância dos atributos}. \texttt{rel\_\allowbreak{}acidentes\_\allowbreak{}4}t responde por 72\% da redução de impureza e por 70\% da queda de PR-AUC na importância por permutação. Depois vêm \texttt{frac\_\allowbreak{}madrugad}a, \texttt{trimestres\_\allowbreak{}desde\_\allowbreak{}acidente\_\allowbreak{}vitim}a, \texttt{media\_\allowbreak{}caminha}o e \texttt{media\_\allowbreak{}onibu}s, nas posições 2 a 5 das duas medidas. As duas divergem nos detalhes: \texttt{acidentes\_\allowbreak{}4}t é o 21º na impureza e o 6º na permutação, porque só divide o topo da árvore, onde há poucas linhas e fica o começo da lista; \texttt{situacao\_\allowbreak{}plac}a é o 11º na impureza e tem queda negativa na permutação, ou seja, é ruído aprendido no treino. Para explicar o modelo à CTTU, vale a permutação, medida em 2023 sobre o PR-AUC.
+\subsection*{D.7. Análise de erros e custo}
+
+No limiar escolhido (0,618), a árvore aponta 1.480 das 6.692 linhas: 856 verdadeiros positivos, 624 falsos positivos e 536 falsos negativos. Os maiores falsos positivos são locais com histórico muito alto, como a Rua Imperial (São José), a Rua Odorico Mendes (Campo Grande) e a Rua Manuel de Medeiros (Dois Irmãos); no conjunto, os falsos positivos têm em média 2,33 acidentes com vítima nos 4 trimestres anteriores, contra 7,54 dos verdadeiros positivos. \textbf{Dos 536 falsos negativos, 302 (56,3\%) vêm de locais sem nenhum acidente nos 4 trimestres anteriores}; dos 315 positivos sem histórico da validação, a árvore aponta 13.
+
+A árvore é o modelo mais barato do grupo: 0,21 s de ajuste (0,09 vez o tempo da Regressão Logística) e 0,024 s para prever a validação inteira. A busca de 40 trials levou 27,4 s.
+\subsection*{D.8. Alvo secundário: atropelamento}
+\begin{table}[H]
+\caption{Árvore de Decisão no alvo secundário (\texttt{y\_\allowbreak{}atropelamento})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,318 ± 0,016 & 0,290 & 0,424 & 0,828 \\
+Regressão Logística & 0,303 ± 0,018 & 0,278 & 0,418 & 0,823 \\
+Árvore padrão & 0,210 ± 0,052 & 0,218 & 0,374 & 0,784 \\
+Árvore otimizada (8, 125) & 0,204 ± 0,028 & 0,187 & 0,359 & 0,806 \\
+Random Forest padrão (referência) & 0,322 ± 0,009 & 0,290 & 0,412 & 0,837 \\
+\hline
+\end{tabularx}
+\end{table}
+
+A árvore não serve para este alvo: perde da heurística nos 4 folds, e a distância é maior que o desvio entre folds. Com folhas de 125 linhas e prevalência de 2,3\%, cada folha tem poucos atropelamentos; a árvore termina com 37 folhas e 31 valores de score, e o Recall@50 vai de 0,264 a 0,418 conforme a ordem dos empatados. A configuração veio de \texttt{y\_\allowbreak{}vitim}a, sem busca própria.
+\subsection*{D.9. Random Forest padrão como referência}
+
+O Random Forest padrão do repositório (300 árvores, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=10}, \texttt{class\_\allowbreak{}weight="balanced\_\allowbreak{}subsample"}) foi rodado sem otimização e fora da escolha, só para medir quanto a média de muitas árvores melhora uma árvore só. Ele tem PR-AUC de 0,619 ± 0,024 na validação cruzada e de 0,674 na validação: +0,033 e +0,029 sobre a melhor árvore e \textbf{+0,022 e +0,016 sobre a Regressão Logística, acima dela nos 4 folds} (0,593, 0,620, 0,608 e 0,657, contra 0,571, 0,595, 0,588 e 0,635).
+
+Ele se ajusta muito ao treino (PR-AUC de 0,755, com distância de +0,136 para a validação cruzada) e mesmo assim tem a melhor validação cruzada: a média de 300 árvores, cada uma com um sorteio de linhas e colunas, cancela boa parte do ruído das folhas pequenas, que numa árvore só causam sobreajuste. No atropelamento, o desvio entre folds cai para 0,009, e a validação cruzada chega a 0,322, a maior do alvo. Com 6.688 valores de score distintos, não há empates no topo. Na rodada oficial do grupo, o Random Forest otimizado com 10 trials chegou a 0,621 na validação cruzada e a 0,675 na validação, quase igual ao padrão, e foi registrado como campeão de y\_vitima (Seção 4.2).
+\subsection*{D.10. Conclusão}
+\begin{enumerate}
+\item A árvore \textbf{perde da Regressão Logística} por pouco e de forma consistente (−0,011 na validação cruzada e −0,013 na validação, nos 4 folds) e \textbf{ganha da heurística} (+0,026 e +0,031, nos 4 folds).
+\item Quem regulariza a árvore é o tamanho mínimo da folha: com cerca de 125 linhas, a profundidade deixa de importar a partir de 7 ou 8; abaixo de cerca de 75, aparece sobreajuste. A busca de 10 trials do repositório já chega perto do melhor.
+\item As regras confirmam que o risco é, antes de tudo, recorrência: locais com 10 ou mais acidentes no último ano tiveram acidente com vítima no trimestre seguinte em 94\% a 97\% dos casos em 2023. O limite também é claro: mais da metade dos falsos negativos vem de locais sem nenhum acidente recente.
+\item No atropelamento, a árvore não serve.
+\item O Random Forest padrão foi o único modelo acima da Regressão Logística em todos os folds; a investigação dele está no Apêndice E.
+\item \textbf{Recomendação:} não usar a árvore em produção, mas usá-la como camada de explicação no painel, ao lado do score do modelo escolhido, com regras verificáveis como “10 ou mais acidentes no último ano: prioridade máxima”. Quando um modelo tiver poucos valores de score, reportar a faixa do Recall@k sob empates.
+\end{enumerate}
+\section*{Apêndice E. Investigação do Random Forest}
+\addcontentsline{toc}{section}{Apêndice E. Investigação do Random Forest}
+
+\textbf{Resultado:} o Random Forest é o único modelo acima da Regressão Logística nos 4 folds da validação cruzada temporal, tanto na configuração padrão (PR-AUC de 0,619 ± 0,024) quanto na otimizada (0,622 ± 0,020). As duas configurações empatam entre si: a diferença (+0,003) é muito menor que o desvio entre folds. O resultado confirma a escolha do campeão de \texttt{y\_\allowbreak{}vitima} (Seção 4.2). Fonte: notebook \texttt{notebooks/\allowbreak{}modelo\_\allowbreak{}random\_\allowbreak{}forest.ipynb}, resultados em \texttt{reports/\allowbreak{}experimentos/\allowbreak{}marina\_\allowbreak{}random\_\allowbreak{}forest.csv} e figuras em \texttt{reports/\allowbreak{}figuras/\allowbreak{}random\_\allowbreak{}forest/\allowbreak{}}.
+\subsection*{E.1. Configuração experimental}
+
+A mesma dos Apêndices A a D. A configuração padrão do repositório tem 300 árvores, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=10}, \texttt{max\_\allowbreak{}depth} sem limite, \texttt{max\_\allowbreak{}features="sqrt"} e \texttt{class\_\allowbreak{}weight="balanced\_\allowbreak{}subsample"}. Os números dessa configuração neste notebook são os do treino oficial (\texttt{reports/\allowbreak{}resultados/\allowbreak{}modelos.csv}), com diferença máxima de 4e-5 nas 9 métricas conferidas.
+\subsection*{E.2. Resultados no alvo principal}
+\begin{table}[H]
+\caption{Random Forest no alvo principal (\texttt{y\_\allowbreak{}vitima})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{CV estrat. PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Prec.\allowbreak{}@50} & \textbf{Val. Prec.\allowbreak{}@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,560 ± 0,023 & 0,541 & 0,614 & 0,141 & 0,965 & 0,895 & 0,795 \\
+Regressão Logística (baseline) & 0,597 ± 0,023 & 0,578 & 0,658 & 0,141 & 0,965 & 0,907 & 0,818 \\
+RF padrão & 0,619 ± 0,024 & 0,598 & 0,674 & 0,142 & 0,970 & 0,907 & 0,835 \\
+RF otimizado (250, 9, 46, 0,5) & 0,622 ± 0,020 & 0,601 & 0,674 & 0,140 & 0,960 & 0,900 & 0,835 \\
+\hline
+\end{tabularx}
+\end{table}
+\begin{itemize}
+\item \textbf{Contra a Regressão Logística, o ganho é consistente:} +0,022 na validação cruzada e +0,016 na validação de 2023 (RF padrão), com vitória nos 4 folds (+0,020 a +0,032 nas duas configurações). O ganho médio é do tamanho do desvio entre folds, mas o sinal é o mesmo em todos.
+\item \textbf{Contra a heurística, o ganho é claro:} +0,059 a +0,062 na validação cruzada e +0,060 na validação, em todos os folds.
+\item \textbf{No topo da lista, todos estão perto do teto:} o Recall@50 é de 0,142, para um teto de 0,147. A vantagem do Random Forest aparece no PR-AUC, que avalia o ranking inteiro, e não no top-50.
+\item \textbf{Sem empates:} 6.688 valores de score distintos nas 6.692 linhas da validação, então o Recall@k não depende da ordem entre empatados.
+\item \textbf{Temporal × estratificado:} o k-fold estratificado deu PR-AUC 0,021 menor, como nos outros modelos.
+\end{itemize}
+\subsection*{E.3. Otimização de hiperparâmetros}
+
+Optuna (TPE, semente 42) no espaço do repositório: \texttt{n\_\allowbreak{}estimators} de 100 a 300, \texttt{max\_\allowbreak{}depth} de 4 a 16, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf} de 2 a 60 (escala log) e \texttt{max\_\allowbreak{}features} em \{"sqrt", 0,3, 0,5\}.
+\begin{itemize}
+\item \textbf{10 trials (39,4 s)} reproduzem exatamente o treino oficial: \texttt{n\_\allowbreak{}estimators=200}, \texttt{max\_\allowbreak{}depth=7}, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=14} e \texttt{max\_\allowbreak{}features=0.5}, com 0,6212 na validação cruzada e 0,6750 na validação.
+\item \textbf{40 trials (162,2 s)} chegam a \texttt{n\_\allowbreak{}estimators=250}, \texttt{max\_\allowbreak{}depth=9}, \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf=46} e \texttt{max\_\allowbreak{}features=0.5}. O ganho é de +0,0013 na validação cruzada, 15 vezes menor que o desvio entre folds, e de −0,0006 na validação. Os 10 melhores trials ficam entre 0,622 e 0,623, e nenhum dos 40 fica abaixo da Regressão Logística. Os 10 trials do repositório bastam.
+\item \textbf{Bordas do espaço:} o \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf} do melhor ponto fica perto da borda de cima (posição 0,92 em escala log), e 0,5 é o maior \texttt{max\_\allowbreak{}features} do espaço. Fora do espaço, 120 linhas por folha baixam a validação cruzada para 0,619, e \texttt{max\_\allowbreak{}features} de 0,7 ou 1,0 não melhora (0,621). O pico está dentro do espaço, que por isso não foi ampliado.
+\end{itemize}
+\subsection*{E.4. Viés e variância}
+
+\textbf{Quem regulariza o Random Forest é o} \texttt{min\_\allowbreak{}samples\_\allowbreak{}leaf}\textbf{.} Com \texttt{max\_\allowbreak{}depth=9}, a validação cruzada sobe de 0,609 (1 linha por folha) para 0,622 (25 a 60) e cai para 0,619 com 120. Abaixo de cerca de 25 linhas por folha ela começa a cair, e abaixo de cerca de 8 a queda passa de 0,005. Com folhas de 46 linhas, a profundidade só reduz o viés, e a validação cruzada fica estável de 7 a 16 e sem limite. Com folhas de 2 linhas aparece sobreajuste: o treino chega a 0,996 e a validação cruzada cai de 0,615 para 0,600. A queda é contida: na Árvore de Decisão, o mesmo movimento levava de 0,545 a 0,397, e no Random Forest a média de 250 árvores absorve a maior parte da variância.
+
+O RF padrão se ajusta muito mais ao treino (PR-AUC de 0,755, contra 0,664 do otimizado), mas o PR-AUC de treino de um Random Forest é otimista por construção, porque cada linha foi vista por cerca de 63\% das árvores. O que indicaria sobreajuste é a queda da validação cruzada, e ela é de só 0,003. A curva de aprendizado quase achata (0,611, 0,616 e 0,618 com 33\%, 66\% e 100\% do treino do menor fold): mais dados do mesmo tipo devem ajudar pouco.
+\subsection*{E.5. Sensibilidade à semente}
+
+No Random Forest, a semente decide o sorteio de linhas e de colunas de todas as árvores. Com 5 sementes, a validação cruzada fica entre 0,622 e 0,623 (amplitude de 0,0008) e a validação em 0,674 (amplitude de 0,0006). Essa variação é cerca de 25 vezes menor que o desvio entre folds: o resultado não depende da semente. A diferença entre o otimizado e o padrão (+0,003 na validação cruzada) é só cerca de 4 vezes essa amplitude, e o sinal fold a fold é misto (2 vitórias e 2 derrotas): as duas configurações empatam.
+\subsection*{E.6. Importância dos atributos}
+
+A importância por permutação, medida na validação de 2023, e a importância por impureza, medida no treino, concordam no topo (Spearman de 0,73 nas 48 colunas): \texttt{rel\_\allowbreak{}acidentes\_\allowbreak{}4t} e \texttt{acidentes\_\allowbreak{}4t} são a 1ª e a 2ª nas duas. As colunas de histórico de acidentes somam cerca de 72\% das duas medidas, o perfil do local (horário, dia, veículos) cerca de 25\%, e a via e o bairro quase nada. A diferença entre as medidas está nas colunas redundantes: as contagens de acidentes com vítima ficam em 3º e 4º na impureza, mas em 8º e 9º na permutação, porque o modelo reveza colunas parecidas e uma cobre a falta da outra quando é embaralhada. O perfil horário sobe na permutação (\texttt{frac\_\allowbreak{}madrugada} passa de 6º para 3º).
+\subsection*{E.7. Análise de erros}
+
+No limiar que maximiza o F1 (0,540), o RF otimizado tem 847 verdadeiros positivos, 531 falsos positivos e 545 falsos negativos (F1 de 0,612). Os falsos positivos são, em geral, locais de histórico alto que passaram um trimestre sem acidente com vítima, quase os mesmos da Árvore de Decisão: nenhum modelo baseado em recorrência evita esse erro. \textbf{Dos 545 falsos negativos, 307 (56,3\%) vêm de locais sem nenhum acidente nos 4 trimestres anteriores}, espalhados por 445 locais distintos. Esse é o limite dos dados: 22,6\% dos positivos da validação não têm histórico recente, e nenhum atributo de recorrência consegue antecipá-los.
+\subsection*{E.8. Alvo secundário: atropelamento}
+\begin{table}[H]
+\caption{Random Forest no alvo secundário (\texttt{y\_\allowbreak{}atropelamento})}
+\centering\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\hline
+\textbf{Modelo} & \textbf{CV temporal PR-AUC} & \textbf{CV estrat. PR-AUC} & \textbf{Val. PR-AUC} & \textbf{Val. Recall@50} & \textbf{Val. Prec.\allowbreak{}@50} & \textbf{Val. Prec.\allowbreak{}@100} & \textbf{Val. ROC-AUC} \\
+\hline
+Heurística de recorrência & 0,318 ± 0,016 & 0,272 & 0,290 & 0,424 & 0,320 & 0,212 & 0,828 \\
+Regressão Logística (baseline) & 0,303 ± 0,018 & 0,274 & 0,278 & 0,418 & 0,315 & 0,210 & 0,823 \\
+RF padrão & 0,322 ± 0,009 & 0,281 & 0,290 & 0,412 & 0,310 & 0,227 & 0,837 \\
+RF otimizado (configuração de y\_vitima) & 0,331 ± 0,016 & 0,284 & 0,300 & 0,458 & 0,345 & 0,222 & 0,843 \\
+\hline
+\end{tabularx}
+\end{table}
+
+A configuração otimizada em \texttt{y\_\allowbreak{}vitima}, aplicada sem busca própria, tem o maior PR-AUC da tabela. A margem sobre a heurística (+0,013 na validação cruzada), porém, é menor que o desvio entre folds, e o Random Forest perde dela em 2022Q1. Com 42 a 48 positivos por fold, nenhuma diferença da tabela é conclusiva, o que é coerente com a escolha de \texttt{y\_\allowbreak{}vitima} como alvo principal (Seção 2.6).
+\subsection*{E.9. Conclusão}
+\begin{enumerate}
+\item O Random Forest é o único modelo acima da Regressão Logística nos 4 folds (+0,020 a +0,032) e o de maior PR-AUC na validação cruzada e na validação de 2023, o que confirma a escolha do campeão de \texttt{y\_\allowbreak{}vitima}.
+\item As configurações padrão e otimizada empatam. A otimizada usa árvores menores (profundidade média 9 e 91 folhas, contra 23,7 e 416) e tem desvio entre folds um pouco menor.
+\item A busca de 10 trials do repositório basta: 40 trials custaram 4 vezes mais e não renderam ganho distinguível do ruído.
+\item Quem regulariza o modelo é o tamanho mínimo da folha. A média de muitas árvores contém o sobreajuste que, numa árvore só, derruba a validação cruzada.
+\item O limite está nos dados, e não no modelo: mais da metade dos falsos negativos vem de locais sem histórico recente. Atributos que antecipem esses casos, como os de telemetria do módulo embarcado, são o caminho de melhoria.
+\end{enumerate}
+\end{document}
