@@ -190,6 +190,35 @@ dados_mqtt = ouvinte_mqtt()
 st.title("Antecipa Recife")
 st.caption("Locais do Recife com maior risco de acidente com vítima no próximo trimestre. "
            "Dados: CTTU / Portal de Dados Abertos do Recife.")
+
+
+def resumo() -> None:
+    """Frase-resumo e faixa de números do topo; tudo vem da API (o horário dos scores, do aviso MQTT
+    viario/modelo/versao que a dag_scoring publica retido)."""
+    locais, cob = ranking(), cobertura("y_vitima")
+    if locais is None:
+        st.warning("Sem ranking: rode a dag_scoring.")
+        return
+    em_risco = sum(r["risco_alto"] for r in locais)
+    aviso = dados_mqtt["modelo"] or {}
+    frase = f"Para **{locais[0]['trimestre_alvo']}**, **{num(em_risco)} locais** estão em risco alto de acidente com vítima."
+    p50 = next((p for p in cob["pontos"] if p["k"] == K_PADRAO), None) if cob else None
+    if p50:
+        frase += (f" Os {K_PADRAO} primeiros do ranking cobriram **{pct(p50['recall'])}** dos locais com acidente com "
+                  f"vítima no teste de {cob['periodo_teste']} ({num(p50['locais_com_acidente'])} de "
+                  f"{num(cob['locais_com_acidente_por_trimestre'])} por trimestre; o máximo possível era "
+                  f"{pct(p50['teto_recall'])}).")
+    st.markdown(frase)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Locais monitorados", num(len(locais)))
+    c2.metric("Em risco alto", num(em_risco))
+    c3.metric(f"Cobertura dos {K_PADRAO} primeiros (teste)", pct(p50["recall"]) if p50 else "—",
+              help=f"Recall@{K_PADRAO} no teste de 2024 (GET /cobertura)")
+    c4.metric("Última atualização dos scores", data_hora(aviso.get("gerado_em")),
+              help="Horário em que a dag_scoring publicou os scores (viario/modelo/versao)")
+
+
+resumo()
 abas = st.tabs(["Onde agir", "Modelo e cobertura", "Operação"])
 
 # ---------- 1. Onde agir ----------
