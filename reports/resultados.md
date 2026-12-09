@@ -110,19 +110,31 @@ Não são divergências: os valores estão só nas saídas dos notebooks, não n
 - Tabela 17 e o "0,609 em 5 sementes" da Tabela 6 (sensibilidade do MLP à semente), e as amplitudes
   entre sementes dos Apêndices D.5 e E.5.
 
-## Divergências encontradas
+## Divergências corrigidas
 
-Números do PDF que não batem com os arquivos. Nenhum foi corrigido; ficam registrados aqui.
+Duas passagens do PDF não batiam com os arquivos. O texto foi corrigido em
+`relatorio/main.tex` e o PDF foi gerado de novo; os arquivos de `resultados/` e `experimentos/`
+não mudaram.
 
-1. **Seção 3.1, k-fold estratificado × validação temporal.** O texto diz que o k-fold deu PR-AUC
-   "de −0,019 a −0,025" abaixo da validação temporal. Nos arquivos, a diferença em y_vitima vai de
-   −0,017 a −0,024 no treino oficial (`resultados/modelos.csv`: Árvore e MLP −0,0167, KNN −0,0238)
-   e de −0,017 a −0,025 nas investigações (`experimentos/`: `arvore_decisao_padrao` −0,0166,
-   `adaboost_otimizado` −0,0249), com o `mlp_otimizado` fora da faixa, em −0,0475 (0,6133 contra
-   0,5659; é a Tabela 16: 0,613 contra 0,566). O próprio Apêndice D.2 fala em "0,017 a 0,024".
-   A faixa de −0,019 a −0,025 só vale para parte dos modelos.
-2. **Seção 3.2 e Apêndice B.3, Recall@50 na validação.** O texto diz que "todos os modelos ficam
-   entre 0,139 e 0,141, com precisão@50 de 0,965". Nos arquivos, o RF padrão tem 0,142 e precisão@50
-   de 0,970 (`resultados/modelos.csv` e `experimentos/marina_random_forest.csv`, como na Tabela 22),
-   a Árvore padrão tem 0,136 e 0,935 (Tabela 19), e o AdaBoost padrão tem 0,091
-   (`resultados/modelos.csv`). A faixa vale para a heurística, a LR, o KNN e o MLP.
+1. **Seção 3.1, k-fold estratificado × validação temporal.**
+   - **Antes:** o k-fold deu PR-AUC "de −0,019 a −0,025" abaixo da validação temporal.
+   - **Nos arquivos:** em y_vitima, a diferença vai de −0,017 a −0,024 no treino oficial
+     (`resultados/modelos.csv`: Árvore e MLP −0,0167, KNN −0,0238) e de −0,017 a −0,025 nas
+     investigações (`experimentos/`: `arvore_decisao_padrao` −0,0166, `adaboost_otimizado` −0,0249).
+     O `mlp_otimizado` fica fora da faixa, em −0,0475 (0,6133 contra 0,5659, a Tabela 16).
+   - **Agora:** "de −0,017 a −0,025; só o MLP otimizado sai da faixa, com −0,048".
+2. **Seção 3.2 e Apêndice B.3, Recall@50 na validação.**
+   - **Antes:** "todos os modelos ficam entre 0,139 e 0,141, com precisão@50 de 0,965"
+     (no B.3: "a precisão@50 é 0,965 em qualquer dos modelos").
+   - **Nos arquivos:** a faixa vale para a heurística, a LR, o KNN e o MLP. O RF padrão tem 0,142 e
+     precisão@50 de 0,970 (`resultados/modelos.csv` e `experimentos/marina_random_forest.csv`, a
+     Tabela 22), a Árvore padrão tem 0,136 e 0,935 (a Tabela 19), e o AdaBoost padrão tem 0,091
+     (`resultados/modelos.csv`).
+   - **Agora:** "os modelos ficam entre 0,136 e 0,142, com precisão@50 de 0,935 a 0,970 (em média
+     47 a 48 dos 50 locais apontados por trimestre tiveram acidente com vítima); a exceção é o
+     AdaBoost padrão, com 0,091". No B.3: "de 93% a 97% do teto", com a mesma faixa de precisão e a
+     mesma exceção.
+
+A versão corrigida também encurta o resumo e o abstract, sem alterar os números que ficaram (sai o
+PR-AUC da heurística na validação cruzada), e troca o posicionamento das tabelas de `[H]` para
+`[!htbp]`.
