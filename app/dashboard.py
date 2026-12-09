@@ -15,6 +15,7 @@ import json
 import os
 import tempfile
 from collections import deque
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -51,12 +52,74 @@ st.session_state.setdefault("k_vistoria", K_PADRAO)
 # ---------- acesso à API, ao MQTT, ao Airflow e ao MLflow ----------
 
 def api(caminho: str, **params):
-    """GET na API; None se ela estiver fora ou responder erro (a aba mostra o aviso)."""
+    """GET na API; None se ela estiver fora ou responder erro (quem chama mostra o "aquecendo")."""
     try:
         r = requests.get(f"{API}{caminho}", params=params, timeout=15)
         return r.json() if r.ok else None
     except requests.RequestException:
         return None
+
+
+# ---------- telas de "aquecendo": o que falta, em que etapa nasce e como conferir ----------
+
+@dataclass(frozen=True)
+class Falta:
+    o_que: str
+    etapa: str
+    comando: str
+    detalhe: str | None = None
+
+
+FALTAS = {
+    "api": Falta("A API não está respondendo",
+                 "Serviço api do Docker Compose. Ele sobe com make up, depois que o Postgres e o MLflow ficam "
+                 "saudáveis, e reinicia sozinho se cair.",
+                 "docker compose ps api && docker compose logs --tail 20 api"),
+    "modelo": Falta("Ainda não há modelo @champion no MLflow",
+                    "dag_treino, que roda sozinha depois da dag_ingestao_preparo e leva cerca de 35 min. "
+                    "A API passa a usar o modelo em até 1 min depois do registro.",
+                    "docker compose exec airflow-scheduler airflow dags list-runs dag_treino --limit 3"),
+    "ranking": Falta("Ainda não há ranking de locais",
+                     "dag_scoring, que grava a tabela scores logo depois de cada treino e toda semana.",
+                     "docker compose exec airflow-scheduler airflow dags list-runs dag_scoring --limit 3"),
+    "features": Falta("Ainda não há dados preparados (tabelas features e indicadores_ano)",
+                      "dag_ingestao_preparo, que roda na subida (cerca de 1 min) e baixa os CSVs do portal.",
+                      "docker compose exec airflow-scheduler airflow dags list-runs dag_ingestao_preparo --limit 3"),
+    "telemetria": Falta("Nenhuma passagem do módulo veicular recebida nesta sessão",
+                        "Serviço simulador, que publica em viario/telemetria a cada poucos segundos "
+                        "(SIMULADOR_INTERVALO_S); o dashboard recebe pelo MQTT.",
+                        "docker compose logs --tail 5 simulador"),
+    "airflow": Falta("O Airflow não está respondendo",
+                     "Serviço airflow-api-server, que sobe depois do airflow-init (migração do banco).",
+                     "docker compose ps airflow-api-server airflow-scheduler"),
+    "status": Falta("Nenhum status de serviço recebido em viario/status/#",
+                    "Cada serviço publica o próprio status no broker ao conectar (mensagem retida).",
+                    "docker compose ps mosquitto ingestor simulador"),
+}
+
+
+def diagnosticar(recurso: str) -> Falta:
+    """Qual etapa do pipeline ainda não criou o recurso: confere primeiro a API e o modelo, que vêm antes."""
+    saude = api("/health")
+    if saude is None:
+        return FALTAS["api"]
+    if recurso in ("ranking", "cobertura", "metricas", "modelo") and saude.get("modelo") != "carregado":
+        return replace(FALTAS["modelo"], detalhe=saude.get("detalhe_modelo"))
+    if recurso == "cobertura":
+        return replace(FALTAS["features"], o_que="A curva de cobertura ainda não pode ser calculada",
+                       detalhe="GET /cobertura precisa do @champion e das linhas de teste de 2024 da tabela features.")
+    return FALTAS.get(recurso, FALTAS["features"])
+
+
+def aquecendo(falta: Falta | str) -> None:
+    """O componente único das telas de "aquecendo": o que falta, a etapa que cria e o comando para conferir."""
+    falta = diagnosticar(falta) if isinstance(falta, str) else falta
+    with st.container(border=True):
+        st.markdown(f"**⏳ Aquecendo: {falta.o_que}**")
+        st.markdown(f"Quem cria: {falta.etapa}")
+        if falta.detalhe:
+            st.caption(f"Detalhe: {falta.detalhe}")
+        st.code(falta.comando, language="bash")
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -142,7 +205,7 @@ def ouvinte_mqtt() -> dict:
 
 
 @st.cache_data(ttl=30, show_spinner=False)
-def ultimas_execucoes() -> pd.DataFrame:
+def ultimas_execucoes() -> pd.DataFrame | None:
     """Última execução de cada DAG pela API do Airflow 3 (token do simple auth manager)."""
     try:
         token = requests.post(f"{AIRFLOW}/auth/token", timeout=5, json={
@@ -155,8 +218,8 @@ def ultimas_execucoes() -> pd.DataFrame:
             linhas.append({"DAG": dag, "Estado": run.get("state", "nunca rodou"), "Início": data_hora(run.get("start_date")),
                            "Fim": data_hora(run.get("end_date"))})
         return pd.DataFrame(linhas)
-    except (requests.RequestException, KeyError, ValueError) as erro:
-        return pd.DataFrame([{"DAG": "—", "Estado": f"Airflow indisponível ({type(erro).__name__})"}])
+    except (requests.RequestException, KeyError, ValueError):
+        return None  # Airflow fora ou ainda migrando: a aba mostra o "aquecendo"
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -197,7 +260,7 @@ def resumo() -> None:
     viario/modelo/versao que a dag_scoring publica retido)."""
     locais, cob = ranking(), cobertura("y_vitima")
     if locais is None:
-        st.warning("Sem ranking: rode a dag_scoring.")
+        aquecendo("ranking")
         return
     em_risco = sum(r["risco_alto"] for r in locais)
     aviso = dados_mqtt["modelo"] or {}
@@ -225,7 +288,7 @@ abas = st.tabs(["Onde agir", "Modelo e cobertura", "Operação"])
 with abas[0]:
     locais = ranking()
     if locais is None:
-        st.warning("Sem ranking: rode a dag_scoring.")
+        aquecendo("ranking")
     else:
         f1, f2 = st.columns([1, 2])
         alvo = f1.radio("Risco de", list(ALVOS), format_func=ALVOS.get, horizontal=True, key="alvo_ranking")
@@ -267,7 +330,7 @@ with abas[0]:
             st.divider()
             detalhe = api(f"/locais/{escolhido['local_id']}")
             if detalhe is None:
-                st.warning("Detalhe do local indisponível na API.")
+                aquecendo("ranking")
             else:
                 st.subheader(f"{detalhe['logradouro']} — {detalhe['bairro']}")
                 c1, c2, c3, c4 = st.columns(4)
@@ -336,7 +399,7 @@ with abas[1]:
     k = s2.slider("Quantos locais a CTTU consegue vistoriar?", 10, 200, key="k_vistoria", label_visibility="collapsed")
     cob = cobertura(alvo_cob)
     if cob is None:
-        st.warning("Sem curva de cobertura: a API precisa do modelo @champion e da tabela features.")
+        aquecendo("cobertura")
     else:
         pontos = pd.DataFrame(cob["pontos"])
         p = pontos.set_index("k").loc[k]
@@ -370,7 +433,7 @@ with abas[1]:
     st.subheader("Métricas do campeão")
     metricas = api("/metrics")
     if metricas is None:
-        st.warning("Sem modelo em produção: rode a dag_treino.")
+        aquecendo("metricas")
     else:
         for m in [m for m in metricas if m["alvo"] == alvo_cob]:
             v = m["metricas"]
@@ -408,14 +471,27 @@ with abas[1]:
 with abas[2]:
     st.subheader("Saúde da solução")
     saude = api("/health")
-    st.json(saude or {"api": "fora"})
+    if saude is None:
+        aquecendo(FALTAS["api"])
+    else:
+        st.json(saude)
     st.markdown("**Serviços (viario/status/#)**")
-    st.dataframe(pd.DataFrame(dados_mqtt["status"].values()) if dados_mqtt["status"]
-                 else pd.DataFrame({"servico": ["nenhum status recebido"]}), hide_index=True, width="stretch")
+    if dados_mqtt["status"]:
+        st.dataframe(pd.DataFrame(dados_mqtt["status"].values()), hide_index=True, width="stretch")
+    else:
+        aquecendo(FALTAS["status"])
     st.markdown("**Última execução de cada DAG**")
-    st.dataframe(ultimas_execucoes(), hide_index=True, width="stretch")
+    execucoes = ultimas_execucoes()
+    if execucoes is None:
+        aquecendo(FALTAS["airflow"])
+    else:
+        st.dataframe(execucoes, hide_index=True, width="stretch")
     st.markdown("**Modelo em uso**")
-    st.dataframe(pd.DataFrame(api("/modelo") or []), hide_index=True, width="stretch")
+    modelos = api("/modelo")
+    if modelos is None:
+        aquecendo("modelo")
+    else:
+        st.dataframe(pd.DataFrame(modelos), hide_index=True, width="stretch")
 
     st.subheader("Telemetria do módulo veicular (viario/telemetria)")
 
@@ -423,7 +499,7 @@ with abas[2]:
     def telemetria():
         passagens = pd.DataFrame(list(dados_mqtt["telemetria"]))
         if passagens.empty:
-            st.info("Nenhuma passagem recebida ainda em viario/telemetria (o simulador publica a cada poucos segundos).")
+            aquecendo(FALTAS["telemetria"])
             return
         nomes = nomes_locais()
         passagens["Local"] = passagens["local_id"].map(nomes).fillna(passagens["local_id"])
@@ -450,7 +526,7 @@ with abas[2]:
     st.subheader("Indicadores do Projeto 6 (atropelamento e usuários vulneráveis)")
     indicadores = api("/indicadores")
     if indicadores is None:
-        st.warning("Sem indicadores: rode a dag_ingestao_preparo.")
+        aquecendo("features")
     else:
         ind = pd.DataFrame(indicadores).set_index("ano")
         ind.index = ind.index.astype(str)  # ano como texto: o eixo mostrava "2,015"
