@@ -275,7 +275,7 @@ A lista completa sai no README gerado em `data/processed/sinistros/`.
 │   ├── simulador/           # módulo veicular simulado (publica em viario/telemetria)
 │   └── esp32/               # sketch Arduino do módulo ESP32 (antecipa_modulo/) e README com payload e ligações
 ├── tests/                   # pytest
-├── reports/                 # antecipa_recife.pdf, relatorio/ (LaTeX), resultados.md, figuras/, experimentos/ e resultados/
+├── reports/                 # Antecipa_Rec.pdf, relatorio/ (LaTeX), resultados.md, figuras/, experimentos/ e resultados/
 ├── data/                    # raw/ e processed/ fora do git; manifest.jsonl versionado
 ├── legado/mvp-geocodificado/ # MVP anterior (Nominatim + PostGIS), fora da solução atual
 └── legado/projeto6/         # docs/ e pesquisa-qualitativa/ do Projeto 6

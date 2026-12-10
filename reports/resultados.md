@@ -1,6 +1,6 @@
 # De onde vem cada número do relatório
 
-Origem dos números principais de [`antecipa_recife.pdf`](antecipa_recife.pdf), lidos dos arquivos
+Origem dos números principais de [`Antecipa_Rec.pdf`](Antecipa_Rec.pdf), lidos dos arquivos
 versionados (não do PDF). O relatório arredonda para 3 casas; a coluna "Arquivo" traz o valor como
 está gravado (4 casas em `resultados/`, precisão cheia em `experimentos/`).
 
