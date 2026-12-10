@@ -2,6 +2,17 @@
 # `docker compose up` sobe a solução inteira; jupyter (profile dev) e tooling (profile tooling)
 # rodam sob demanda.
 
+# Rotação de logs em todos os serviços: no máximo 3 arquivos de 10 MB por container.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Portas publicadas só em 127.0.0.1: os serviços não têm autenticação forte e não devem ficar expostos na
+# rede local (na faculdade, por exemplo). A exceção é o MQTT, que precisa aceitar o ESP32 físico:
+# MQTT_BIND=0.0.0.0 no .env abre a porta 1883 para a rede (o broker exige usuário e senha).
+
 # Ambiente comum aos containers Python que falam com o banco, o MLflow e o broker.
 x-ambiente-python: &ambiente-python
   POSTGRES_USER: ${POSTGRES_USER:-viario}
@@ -48,6 +59,7 @@ x-airflow: &airflow
     dockerfile: docker/airflow/Dockerfile
   user: "${AIRFLOW_UID:-50000}:0"
   environment: *ambiente-airflow
+  logging: *logging
   volumes:
     - ./dags:/opt/airflow/dags:ro
     - ./src:/app/src:ro
@@ -58,12 +70,13 @@ x-airflow: &airflow
 
 services:
   postgres:
+    logging: *logging
     image: postgres:16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-viario}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env (cp .env.example .env)}
       POSTGRES_DB: ${POSTGRES_DB:-viario}
-    ports: ["${POSTGRES_PORT:-5433}:5432"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
     volumes:
       # Volume nomeado, não bind mount: o Postgres exige dono e permissão 0700 no diretório
       # de dados, o que um bind mount em NTFS (Windows) não garante.
@@ -77,22 +90,27 @@ services:
       retries: 30
 
   mosquitto:
+    logging: *logging
     image: eclipse-mosquitto:2
     environment:
       MQTT_USER: ${MQTT_USER:-viario}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?defina MQTT_PASSWORD no .env (cp .env.example .env)}
     # O arquivo de senha é gerado a cada subida a partir do .env, dentro do container (sem bind
     # mount, então sem problema de permissão no Windows), com o dono e o modo que o mosquitto exige.
+    # O rm -f vem antes porque /mosquitto/data é um volume (mosquitto_data, que guarda as mensagens
+    # retidas) e o mosquitto_passwd -c recusa sobrescrever um arquivo existente ("File exists").
     command:
       - sh
       - -c
       - >-
+        rm -f /mosquitto/data/passwd &&
         mosquitto_passwd -c -b /mosquitto/data/passwd "$$MQTT_USER" "$$MQTT_PASSWORD" &&
         chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 0700 /mosquitto/data/passwd &&
         exec mosquitto -c /mosquitto/config/mosquitto.conf
-    ports: ["${MQTT_PORT:-1883}:1883"]
+    ports: ["${MQTT_BIND:-127.0.0.1}:${MQTT_PORT:-1883}:1883"]
     volumes:
       - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
     healthcheck:
       # Conecta com usuário e senha e lê um tópico $SYS retido: prova que o broker aceita login.
       test: ["CMD-SHELL", "mosquitto_sub -h 127.0.0.1 -u \"$$MQTT_USER\" -P \"$$MQTT_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 3"]
@@ -100,6 +118,7 @@ services:
       retries: 12
 
   mlflow:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/mlflow/Dockerfile
@@ -112,7 +131,7 @@ services:
       MLFLOW_BACKEND_STORE_URI: postgresql+psycopg2://${POSTGRES_USER:-viario}:${POSTGRES_PASSWORD}@postgres:5432/mlflow
       # O MLflow 3 recusa Host fora de localhost/IP privado; `mlflow` é o nome na rede do compose.
       MLFLOW_SERVER_ALLOWED_HOSTS: mlflow,mlflow:5000,localhost,localhost:*,127.0.0.1,127.0.0.1:*
-    ports: ["${MLFLOW_PORT:-5000}:5000"]
+    ports: ["127.0.0.1:${MLFLOW_PORT:-5000}:5000"]
     volumes:
       # Só o mlflow monta os artefatos; os clientes leem e gravam por HTTP (serve-artifacts, seção 7).
       - mlflow_artifacts:/mlflow/artifacts
@@ -138,7 +157,7 @@ services:
       - >-
         python -c "import json, os; json.dump({os.environ['AIRFLOW_ADMIN_USER']: os.environ['AIRFLOW_ADMIN_PASSWORD']}, open('/opt/airflow/senhas.json', 'w'))" &&
         exec airflow api-server --port 8080
-    ports: ["${AIRFLOW_PORT:-8080}:8080"]
+    ports: ["127.0.0.1:${AIRFLOW_PORT:-8080}:8080"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/v2/monitor/health', timeout=5)"]
       interval: 10s
@@ -177,6 +196,7 @@ services:
         condition: service_completed_successfully
 
   ingestor:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/ingestor/Dockerfile
@@ -192,6 +212,7 @@ services:
         condition: service_healthy
 
   simulador:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/simulador/Dockerfile
@@ -208,6 +229,7 @@ services:
         condition: service_healthy
 
   api:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/api/Dockerfile
@@ -217,7 +239,7 @@ services:
       # Com o MLflow fora, o padrão (7 tentativas, 120 s cada) prendia threads da API por minutos.
       MLFLOW_HTTP_REQUEST_MAX_RETRIES: "1"
       MLFLOW_HTTP_REQUEST_TIMEOUT: "10"
-    ports: ["${API_PORT:-8000}:8000"]
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     volumes:
       # tests/ e data/ montados para `docker compose run --rm api pytest` (seção 12).
       - ./src:/app/src:ro
@@ -238,6 +260,7 @@ services:
         condition: service_healthy
 
   dashboard:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/dashboard/Dockerfile
@@ -248,10 +271,12 @@ services:
       AIRFLOW_URL: http://airflow-api-server:8080
       AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
-    ports: ["${DASHBOARD_PORT:-8501}:8501"]
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-8501}:8501"]
     volumes:
       - ./src:/app/src:ro
       - ./app:/app/app:ro
+      # Tema (cores, fonte, raio) do Streamlit: ele lê .streamlit/config.toml do diretório de trabalho (/app).
+      - ./.streamlit:/app/.streamlit:ro
     restart: unless-stopped
     depends_on:
       api:
@@ -261,6 +286,7 @@ services:
 
   # Notebooks: docker compose --profile dev up jupyter  (http://localhost:8888, token do .env)
   jupyter:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/jupyter/Dockerfile
@@ -269,7 +295,7 @@ services:
     environment:
       <<: *ambiente-python
       JUPYTER_TOKEN: ${JUPYTER_TOKEN:?defina JUPYTER_TOKEN no .env (cp .env.example .env)}
-    ports: ["${JUPYTER_PORT:-8888}:8888"]
+    ports: ["127.0.0.1:${JUPYTER_PORT:-8888}:8888"]
     volumes:
       - ./notebooks:/app/notebooks
       - ./src:/app/src:ro
@@ -278,6 +304,7 @@ services:
   # Ingestão, preparo, treino e testes, sob demanda: docker compose run --rm tooling <comando>
   # O profile evita que `docker compose up` suba este serviço sem comando.
   tooling:
+    logging: *logging
     build:
       context: .
       dockerfile: docker/python/Dockerfile
@@ -302,5 +329,6 @@ services:
 
 volumes:
   pgdata:
+  mosquitto_data:
   mlflow_artifacts:
   airflow_logs:

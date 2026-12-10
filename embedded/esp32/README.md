@@ -86,7 +86,7 @@ O módulo publica em `viario/status/<DEVICE_ID>` no mesmo formato dos serviços
 - `"offline"`, retido, como *last will*: o broker publica sozinho se o módulo cair sem se
   despedir (falta de energia, Wi-Fi fora).
 
-Com isso o módulo aparece na aba **Saúde da solução** do dashboard, junto com o simulador, o
+Com isso o módulo aparece na aba **Operação** do dashboard, junto com o simulador, o
 ingestor e o próprio dashboard. Como o *last will* é fixado no momento da conexão e leva
 timestamp, o sketch só conecta no broker depois do NTP.
 
@@ -112,6 +112,18 @@ cp embedded/esp32/antecipa_modulo/secrets.h.example embedded/esp32/antecipa_modu
 #define LOCAL_LAT   -8.1065
 #define LOCAL_LON   -34.9105
 ```
+
+**Abra a porta do MQTT para a rede.** Por segurança, o `docker-compose.yml` publica todas as portas
+só em `127.0.0.1`, inclusive a 1883: assim, o ESP32 não alcança o broker. Para usar o módulo físico,
+ponha no `.env`
+
+```bash
+MQTT_BIND=0.0.0.0
+```
+
+e rode `make up` (ou `docker compose up -d mosquitto`) para recriar o broker. Só a porta do MQTT
+muda; as demais (API, dashboard, Airflow, MLflow, Postgres) continuam só na máquina. Depois da
+demonstração, volte para `MQTT_BIND=127.0.0.1`.
 
 O broker do compose não aceita conexão anônima (`docker/mosquitto/mosquitto.conf`), então
 `MQTT_USER` e `MQTT_PASS` são obrigatórios. O `MQTT_HOST` é o IP da máquina que roda o

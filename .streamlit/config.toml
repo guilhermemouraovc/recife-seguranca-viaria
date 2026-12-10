@@ -1,0 +1,68 @@
+# Identidade visual do dashboard Antecipa Recife (app/dashboard.py). O Streamlit lê este arquivo de
+# .streamlit/ no diretório de trabalho; no Docker Compose ele entra no serviço dashboard por bind mount.
+# As mesmas cores estão em app/style.css (tokens --ar-*), e os gráficos Altair leem as cores daqui
+# (função tema() do dashboard): nenhuma cor fica fixa no Python.
+#
+# Paleta (claro / escuro) e o papel de cada cor:
+#   azul      #1f6fd1 / #4c9be8   interface e dados neutros (botões, slider, barras de score, séries)
+#   laranja   #c2410c / #f0743a   reservado para risco alto e atropelamento
+#   verde     #15803d / #3fb950   só para "serviço saudável"
+#   fundo     #ffffff / #111827
+#   fundo 2   #f1f5fb / #1b2433   cartões, cabeçalho de tabela, blocos de código
+#   texto     #1b2433 / #e6edf3
+#   texto 2   #4b5563 / #9ca3af   legendas, rótulos, linha do teto no simulador
+#   borda     #d5dde8 / #2d3748
+#
+# Validação (validate_palette.js: OKLab x100 com simulação de protanopia, deuteranopia e tritanopia;
+# contraste WCAG 2.x), refeita a cada troca de cor:
+#   - Par azul x laranja, o único par de cores lado a lado nos gráficos:
+#       claro  ΔE daltonismo (pior caso) 27,3 (protan); visão normal 32,4; os dois >= 3:1 sobre o fundo
+#       escuro ΔE daltonismo (pior caso) 23,9 (protan); visão normal 30,0; os dois >= 3:1 sobre o fundo
+#     Meta: ΔE >= 8 para daltonismo e >= 15 para visão normal. Passa com folga.
+#   - Contraste de texto sobre o fundo (meta 4,5:1):
+#       claro  azul 4,94  laranja 5,18  verde 5,02  texto 15,59  texto 2 7,56  (texto sobre fundo 2: 14,25)
+#       escuro azul 6,05  laranja 6,14  verde 6,98  texto 15,01  texto 2 6,99  (texto sobre fundo 2: 13,20)
+#     Branco sobre o botão azul: 4,94.
+#   - Verde x laranja NÃO se separa para daltônicos (ΔE 5,7 protan no claro, 3,6 deutan no escuro). Por
+#     isso os dois nunca aparecem juntos num gráfico, e o estado de um serviço sai sempre com ícone e
+#     texto ("● saudável", "✕ fora"), nunca só pela cor. Séries neutras extras (acidentes x com vítima)
+#     usam o mesmo azul com traço diferente, não uma terceira cor.
+
+[theme]
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap, sans-serif"
+baseRadius = "0.5rem"
+buttonRadius = "0.5rem"
+showWidgetBorder = true
+
+[theme.light]
+primaryColor = "#1f6fd1"
+blueColor = "#1f6fd1"
+linkColor = "#1f6fd1"
+orangeColor = "#c2410c"
+greenColor = "#15803d"
+grayColor = "#4b5563"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f1f5fb"
+textColor = "#1b2433"
+borderColor = "#d5dde8"
+dataframeHeaderBackgroundColor = "#f1f5fb"
+chartCategoricalColors = ["#1f6fd1", "#c2410c"]
+
+[theme.dark]
+primaryColor = "#4c9be8"
+blueColor = "#4c9be8"
+linkColor = "#4c9be8"
+orangeColor = "#f0743a"
+greenColor = "#3fb950"
+grayColor = "#9ca3af"
+backgroundColor = "#111827"
+secondaryBackgroundColor = "#1b2433"
+textColor = "#e6edf3"
+borderColor = "#2d3748"
+dataframeHeaderBackgroundColor = "#1b2433"
+chartCategoricalColors = ["#4c9be8", "#f0743a"]
+
+# Barra do Streamlit no modo mínimo: some o botão "Deploy" (o painel não é publicado no Community Cloud).
+[client]
+toolbarMode = "minimal"

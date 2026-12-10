@@ -30,3 +30,9 @@ CLAUDE.md
 .pio/
 .vscode/
 .DS_Store
+
+# Auxiliares do LaTeX (reports/relatorio/): o .tex, os .sty, o .bst e as figuras são versionados
+*.aux
+*.log
+*.out
+*.toc

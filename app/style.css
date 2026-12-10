@@ -1,0 +1,130 @@
+/* Componentes próprios do dashboard Antecipa Recife (app/dashboard.py), injetados com st.html.
+   Só classes com prefixo ar-, sem seletores internos do Streamlit (data-testid etc.).
+   As cores são as mesmas de .streamlit/config.toml (paleta e validação documentadas lá).
+   Todo componente tem a classe .ar; no tema escuro, o dashboard acrescenta .ar-escuro. */
+
+.ar {
+  --ar-azul: #1f6fd1;
+  --ar-laranja: #c2410c;
+  --ar-verde: #15803d;
+  --ar-fundo: #ffffff;
+  --ar-fundo-2: #f1f5fb;
+  --ar-texto: #1b2433;
+  --ar-texto-2: #4b5563;
+  --ar-borda: #d5dde8;
+  --ar-raio: 0.5rem;
+  font-family: inherit;
+  color: var(--ar-texto);
+}
+
+.ar.ar-escuro {
+  --ar-azul: #4c9be8;
+  --ar-laranja: #f0743a;
+  --ar-verde: #3fb950;
+  --ar-fundo: #111827;
+  --ar-fundo-2: #1b2433;
+  --ar-texto: #e6edf3;
+  --ar-texto-2: #9ca3af;
+  --ar-borda: #2d3748;
+}
+
+/* Frase-resumo do topo */
+.ar-frase {
+  margin: 0.25rem 0 1rem;
+  padding: 0.9rem 1.1rem;
+  border-left: 4px solid var(--ar-azul);
+  border-radius: var(--ar-raio);
+  background: var(--ar-fundo-2);
+  font-size: 1.12rem;
+  line-height: 1.55;
+}
+.ar-frase strong { font-weight: 600; }
+.ar-frase .ar-risco { color: var(--ar-laranja); font-weight: 600; }
+
+/* Faixa de números de impacto */
+.ar-faixa {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+@media (max-width: 900px) {
+  .ar-faixa { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Cartão: números da faixa, do simulador e da ficha do local */
+.ar-cartao {
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--ar-borda);
+  border-radius: var(--ar-raio);
+  background: var(--ar-fundo);
+}
+.ar-cartao-rotulo {
+  display: block;
+  font-size: 0.82rem;
+  color: var(--ar-texto-2);
+  letter-spacing: 0.01em;
+}
+.ar-cartao-valor {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.ar-cartao-nota {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.8rem;
+  color: var(--ar-texto-2);
+}
+.ar-cartao.ar-destaque { border-top: 3px solid var(--ar-azul); }
+.ar-cartao.ar-risco { border-top: 3px solid var(--ar-laranja); }
+.ar-cartao.ar-risco .ar-cartao-valor { color: var(--ar-laranja); }
+
+/* Estado de um serviço: sempre ícone + texto, nunca só a cor */
+.ar-estado { font-weight: 600; }
+.ar-estado.ar-ok { color: var(--ar-verde); }
+.ar-estado.ar-fora { color: var(--ar-texto-2); }
+.ar-cartao.ar-servico-ok { border-left: 4px solid var(--ar-verde); }
+.ar-cartao.ar-servico-fora { border-left: 4px dashed var(--ar-texto-2); }
+
+/* Selo de risco alto */
+.ar-selo-risco {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--ar-laranja);
+  border-radius: 999px;
+  color: var(--ar-laranja);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+/* Tela de "aquecendo": o que falta, em que etapa nasce e o comando para conferir */
+.ar-aquecendo {
+  margin: 0.5rem 0 1rem;
+  padding: 1rem 1.2rem;
+  border: 1px dashed var(--ar-azul);
+  border-radius: var(--ar-raio);
+  background: var(--ar-fundo-2);
+}
+.ar-aquecendo-titulo {
+  margin: 0 0 0.35rem;
+  font-weight: 600;
+  font-size: 1.02rem;
+}
+.ar-aquecendo-titulo::before { content: "⏳ "; }
+.ar-aquecendo-etapa { margin: 0 0 0.5rem; color: var(--ar-texto); }
+.ar-aquecendo-detalhe { margin: 0 0 0.5rem; font-size: 0.85rem; color: var(--ar-texto-2); }
+.ar-comando {
+  margin: 0;
+  padding: 0.55rem 0.8rem;
+  border-radius: calc(var(--ar-raio) - 0.15rem);
+  background: var(--ar-fundo);
+  border: 1px solid var(--ar-borda);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

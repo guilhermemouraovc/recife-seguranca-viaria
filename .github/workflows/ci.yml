@@ -1,0 +1,43 @@
+# Integração contínua: em push na master e em todo PR. Instala o requirements.txt, valida o
+# docker-compose.yml com um .env gerado do .env.example e roda o pytest. Os testes que precisam da
+# solução no ar (API, tabelas geradas pelo pipeline) são pulados sozinhos quando ela não responde.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"  # a mesma das imagens (python:3.12-slim)
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Validar o docker-compose.yml
+        run: |
+          cp .env.example .env
+          docker compose config -q
+
+      - name: Rodar o pytest
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -a; . ./.env; set +a  # credenciais de exemplo: nenhum teste daqui fala com serviço de verdade
+          pytest -q -rs tests  # só tests/: legado/ fica fora, como no container tooling
