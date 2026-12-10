@@ -280,20 +280,20 @@ A \texttt{dag\_\allowbreak{}scoring} carrega o modelo campeão do MLflow, gera a
 \texttt{POST /\allowbreak{}score} & Inferência sob demanda \\
 \texttt{GET /\allowbreak{}metrics} & Métricas do modelo em produção, do MLflow \\
 \texttt{GET /\allowbreak{}modelo} & Versão, \texttt{run\_\allowbreak{}id} e data de treino do modelo carregado \\
+\texttt{GET /\allowbreak{}cobertura} & Recall@k, precisão@k e teto do campeão no teste de 2024, por k \\
 \texttt{GET /\allowbreak{}indicadores} & Indicadores do Projeto 6 por ano: volume, vítimas, atropelamentos e usuários vulneráveis \\
 \hline
 \end{tabularx}
 \end{table}
 \subsection{Dashboard}
 
-O dashboard, em Streamlit, consome a API e o MQTT e tem cinco abas: \textbf{Visão geral} (total de acidentes, locais monitorados, locais em risco alto, última atualização e indicadores do Projeto 6); \textbf{Locais prioritários} (ranking por score, filtro por bairro e detalhe do local); \textbf{Métricas do modelo} (PR-AUC, Recall@k, matriz de confusão, curvas e comparação entre modelos, lidas do MLflow); \textbf{Telemetria} (velocidade média por local, passagens e frenagens, em tempo real); e \textbf{Saúde da solução} (status de cada serviço, última execução de cada DAG e versão do modelo em uso). A Figura 6 mostra quatro das abas.
+O dashboard, em Streamlit, consome a API e o MQTT. No topo ficam sempre visíveis uma frase-resumo do trimestre e quatro indicadores: locais monitorados, locais em risco alto, cobertura dos 50 primeiros do ranking e última atualização dos scores. Abaixo há três abas: \textbf{Onde agir} (ranking por score nos dois alvos, filtro por bairro, ficha do local com histórico trimestral, inferência sob demanda e download da lista de vistoria); \textbf{Modelo e cobertura} (simulador de quantos locais a CTTU consegue vistoriar, com recall@k, precisão@k e teto no teste de 2024, e as métricas do campeão lidas do MLflow: PR-AUC, Recall@k, matriz de confusão, curvas e comparação entre modelos); e \textbf{Operação} (saúde de cada serviço, última execução de cada DAG, modelo em uso, telemetria do módulo veicular em tempo real e indicadores do Projeto 6). Enquanto um serviço ainda está subindo, o painel mostra um aviso de espera em vez de um erro. A Figura 6 mostra as três abas.
 \begin{figure}[htbp]
 \centering
-\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_visao_geral.png}\hspace{2pt}%
-\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_locais_prioritarios.png}\hspace{2pt}%
-\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_metricas_modelo.png}\hspace{2pt}%
-\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_telemetria.png}\hspace{2pt}%
-\caption{Dashboard: visão geral, locais prioritários, métricas do modelo e telemetria}
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_onde_agir.png}\hspace{2pt}%
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_modelo_cobertura.png}\\[4pt]
+\includegraphics[width=0.443\textwidth]{figuras/figuras_sistema_dashboard_operacao.png}
+\caption{Dashboard: abas Onde agir, Modelo e cobertura e Operação}
 \end{figure}
 \subsection{Conteinerização}
 

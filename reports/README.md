@@ -4,7 +4,7 @@ Material do relatório final da trilha de AM. Tudo aqui é versionado.
 
 | Caminho | Conteúdo | Origem |
 |---|---|---|
-| `antecipa_recife.pdf` | relatório final entregue, no template da SBC | compilado de `relatorio/` |
+| `Antecipa_Rec.pdf` | relatório final entregue, no template da SBC | compilado de `relatorio/` |
 | `relatorio/` | projeto LaTeX do relatório (`main.tex`, `sbc-template.sty`, `figuras/`); o `README.md` de lá explica como compilar | exportado do Overleaf |
 | `resultados.md` | origem de cada número do relatório: arquivo em `resultados/` ou `experimentos/` e run no MLflow, mais as divergências entre o PDF e os arquivos que foram corrigidas no texto | escrito a partir dos CSVs desta pasta |
 | `figuras/eda/` | figuras da análise exploratória (colunas por ano, prevalência, acidentes por local, horário, bairros) | `notebooks/01_eda_bootstrap.ipynb` e `02_preparacao_features.ipynb` |

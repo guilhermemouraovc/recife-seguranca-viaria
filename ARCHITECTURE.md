@@ -369,7 +369,7 @@ Pastas da trilha de AM:
 ├── scripts/verify_e2e.py       # make verify
 ├── docs/DEMO.md                # roteiro da apresentação final
 ├── tests/
-├── reports/                    # antecipa_recife.pdf, relatorio/ (LaTeX), resultados.md, figuras/, experimentos/ e resultados/
+├── reports/                    # Antecipa_Rec.pdf, relatorio/ (LaTeX), resultados.md, figuras/, experimentos/ e resultados/
 ├── docker/                     # Dockerfiles por serviço
 ├── legado/mvp-geocodificado/   # MVP anterior, fora da solução (15.2)
 ├── legado/projeto6/            # docs/ e pesquisa-qualitativa/ do Projeto 6 (15.1)

@@ -1,7 +1,7 @@
 # reports/relatorio/
 
 Projeto LaTeX do relatório final da trilha de AM, no template da SBC. O PDF entregue é
-[`../antecipa_recife.pdf`](../antecipa_recife.pdf); esta pasta guarda o fonte para quem precisar
+[`../Antecipa_Rec.pdf`](../Antecipa_Rec.pdf); esta pasta guarda o fonte para quem precisar
 recompilar ou conferir de onde veio cada trecho.
 
 | Arquivo | O que é |
@@ -28,4 +28,4 @@ BibTeX. Os auxiliares (`*.aux`, `*.log`, `*.out`, `*.toc`) estão no `.gitignore
 
 Os números do texto vêm de `reports/resultados/` e `reports/experimentos/`; a origem de cada um está
 em [`../resultados.md`](../resultados.md). Para mudar o relatório, edite o `.tex` e gere de novo o
-PDF entregue em `reports/antecipa_recife.pdf`.
+PDF entregue em `reports/Antecipa_Rec.pdf`.
