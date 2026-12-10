@@ -104,7 +104,7 @@ caixa(45.5, 28, 62, 40, "features", "dim_local", grupo_cor="Dados")
 caixa(64, 28, 79.5, 40, "scores", grupo_cor="Dados")
 
 caixa(121, 54, 154, 67, "api", "FastAPI · /docs", grupo_cor="Aplicação")
-caixa(121, 28, 154, 41, "dashboard", "Streamlit · 5 abas", grupo_cor="Aplicação")
+caixa(121, 28, 154, 41, "dashboard", "Streamlit · 3 abas", grupo_cor="Aplicação")
 
 caixa(88, 7, 111, 16.5, "mosquitto", "broker MQTT", grupo_cor="Mensageria")
 caixa(40, 7, 58, 16.5, "ingestor", "assina telemetria", grupo_cor="Embarcado")
