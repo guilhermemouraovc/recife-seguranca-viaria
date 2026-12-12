@@ -10,9 +10,11 @@ O broker padrão é público e sem senha: qualquer um vê e pode publicar nesses
 
     .venv/bin/python scripts/simular_modulo.py              # roda até Ctrl+C
     .venv/bin/python scripts/simular_modulo.py --hora 8     # força o horário (testar faixas)
+    .venv/bin/python scripts/simular_modulo.py --acelerar 1 # carro em tempo real (padrão: 3x)
     .venv/bin/python scripts/simular_modulo.py --teste      # só a auto-checagem, sem rede
 """
 import argparse
+import bisect
 import json
 import math
 import time
@@ -23,10 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FUSO = timezone(timedelta(hours=-3))
 HISTERESE_KMH = 3
 
-# Rota de ida e volta: Derby (Agamenon) -> Conde da Boa Vista -> Cruz Cabugá, começando e
-# terminando fora dos trechos. ponytail: rota fixa; trocar os pontos se os trechos mudarem.
-ROTA = [(-8.0530, -34.9050), (-8.05509, -34.89762), (-8.05700, -34.89300),
-        (-8.05863, -34.88816), (-8.05700, -34.88500), (-8.05541, -34.88242), (-8.05000, -34.87800)]
+# Rota de ida e volta seguindo o traçado das ruas (rota_ruas.json): Agamenon Magalhães do Derby
+# ao Paissandu, depois Boa Vista até a Guararapes. Cruza os trechos c4, c7, c8 e encosta no c5.
+# ponytail: traçado fixo gerado uma vez pelo OSRM; gerar de novo se os trechos mudarem de lugar.
+ROTA = [tuple(p) for p in json.loads((Path(__file__).with_name("rota_ruas.json")).read_text(encoding="utf-8"))["pontos"]]
 
 
 def distancia_m(lat1, lon1, lat2, lon2):
@@ -54,12 +56,20 @@ def decidir(trecho, vel, anterior):
     return "amarelo"
 
 
-def posicao(fase):
-    """fase 0..1 -> ponto na rota (ida até 0,5, volta depois), interpolando entre os pontos."""
-    f = fase * 2 if fase < 0.5 else (1 - fase) * 2
-    x = f * (len(ROTA) - 1)
-    i = min(int(x), len(ROTA) - 2)
-    k = x - i
+ACUM = [0.0]  # metros percorridos até cada ponto da rota
+for _a, _b in zip(ROTA, ROTA[1:]):
+    ACUM.append(ACUM[-1] + distancia_m(*_a, *_b))
+COMPRIMENTO = ACUM[-1]
+
+
+def posicao(metros):
+    """Metros andados -> ponto na rota (ida até COMPRIMENTO, depois volta), interpolando pela rua."""
+    m = metros % (2 * COMPRIMENTO)
+    if m > COMPRIMENTO:
+        m = 2 * COMPRIMENTO - m
+    i = max(0, min(bisect.bisect_right(ACUM, m) - 1, len(ROTA) - 2))
+    seg = ACUM[i + 1] - ACUM[i]
+    k = (m - ACUM[i]) / seg if seg else 0.0
     (a_lat, a_lon), (b_lat, b_lon) = ROTA[i], ROTA[i + 1]
     return a_lat + (b_lat - a_lat) * k, a_lon + (b_lon - a_lon) * k
 
@@ -79,7 +89,11 @@ def teste():
     assert decidir(t, 31, "verde") == "vermelho"
     assert decidir(t, 28, "vermelho") == "vermelho"            # histerese
     assert decidir(t, 26, "vermelho") == "amarelo"
-    assert posicao(0) == ROTA[0] and posicao(0.5) == ROTA[-1]
+    assert posicao(0) == ROTA[0]
+    assert distancia_m(*posicao(COMPRIMENTO), *ROTA[-1]) < 1                # fim da ida
+    assert distancia_m(*posicao(2 * COMPRIMENTO - 1), *ROTA[0]) < 2          # volta ao início
+    meio = posicao(COMPRIMENTO / 2)                                          # cai em cima da rua
+    assert min(distancia_m(*meio, *p) for p in ROTA) < 60
     print("ok")
 
 
@@ -89,7 +103,7 @@ def main():
     ap.add_argument("--porta", type=int, default=1883)
     ap.add_argument("--modulo", default="sim-painel")
     ap.add_argument("--hora", type=int, help="força a hora 0-23 (padrão: hora atual de Recife)")
-    ap.add_argument("--periodo", type=int, default=90, help="segundos para ida e volta na rota")
+    ap.add_argument("--acelerar", type=float, default=3, help="multiplica o avanço na rota (1 = tempo real)")
     ap.add_argument("--teste", action="store_true")
     args = ap.parse_args()
     if args.teste:
@@ -106,13 +120,14 @@ def main():
     cli.publish(f"{base}/status", "online", qos=1, retain=True)
     print(f"publicando em {args.broker}: {base}/telemetria|alerta|status (Ctrl+C para parar)")
 
-    nivel, inicio = "verde", time.time()
+    nivel, inicio, andado = "verde", time.time(), 0.0
     try:
         while True:
             agora = datetime.now(FUSO)
             t = time.time() - inicio
-            lat, lon = posicao((t % args.periodo) / args.periodo)
             vel = velocidade(t)
+            andado += vel / 3.6 * args.acelerar  # 1 s por volta do laço
+            lat, lon = posicao(andado)
             hora = agora.hour if args.hora is None else args.hora
             trecho = trecho_atual(dados["trechos"], lat, lon, hora)
             novo = decidir(trecho, vel, nivel)
