@@ -58,6 +58,24 @@
 
   #mapa, #mapa-modulo { height: 560px; border-radius: 8px; border: 1px solid var(--borda); }
   #mapa-modulo { height: 420px; }
+  /* Vista do motorista: tela 2D do carro, escura como um painel de bordo */
+  .motorista { background: #0e1013; color: #f2f2f0; border-radius: 12px; overflow: hidden; margin-bottom: 1.25rem; }
+  .motorista-topo { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; flex-wrap: wrap; }
+  .motorista-vel { font: 700 3.2rem/1 var(--mono); font-variant-numeric: tabular-nums; }
+  .motorista-vel small { font-size: 1rem; font-weight: 400; color: #9a9a96; margin-left: .3rem; }
+  .motorista-faixa { flex: 1 1 260px; max-width: 480px; padding: .75rem 1rem; border-radius: 10px; font-weight: 600; background: var(--verde); color: #fff; }
+  .motorista-faixa small { display: block; font-weight: 400; font-size: .85rem; opacity: .9; }
+  .motorista-faixa.amarelo { background: var(--amarelo); color: #1c1d1f; }
+  .motorista-faixa.vermelho { background: var(--vermelho); animation: pisca 1s steps(2) infinite; }
+  @keyframes pisca { 50% { filter: brightness(1.35); } }
+  @media (prefers-reduced-motion: reduce) { .motorista-faixa.vermelho { animation: none; } }
+  /* Mapa "para cima é para onde o carro vai": o mapa interno é maior que a janela e gira em volta do centro */
+  .rua { position: relative; height: 380px; overflow: hidden; background: #1b1e23; }
+  #rua-mapa { position: absolute; left: 50%; top: 50%; background: #1b1e23; }
+  #rua-mapa .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); }
+  .rua-carro { position: absolute; left: 50%; top: 50%; width: 34px; height: 44px; margin: -22px 0 0 -17px; z-index: 500;
+               filter: drop-shadow(0 2px 4px rgba(0,0,0,.6)); pointer-events: none; }
+  .motorista-rodape { padding: .5rem 1.25rem .75rem; color: #9a9a96; font-size: .8rem; }
   .legenda-mapa { display: flex; gap: 1.2rem; flex-wrap: wrap; margin-top: .6rem; font-size: .85rem; color: var(--texto-2); }
   .bolinha { width: .8rem; height: .8rem; border-radius: 50%; display: inline-block; border: 1.5px solid var(--risco-borda); vertical-align: -1px; margin-right: .3rem; }
   .marcador { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: #fff; font: 700 .8rem var(--mono);
@@ -288,6 +306,19 @@
       </div>
     </div>
 
+    <div class="motorista" aria-label="Vista do motorista">
+      <div class="motorista-topo">
+        <div class="motorista-vel"><span id="mo-vel">--</span><small>km/h</small></div>
+        <div class="motorista-faixa" id="mo-faixa" role="status">Via livre<small>fora de trecho de risco</small></div>
+      </div>
+      <div class="rua" role="img" aria-label="Mapa em volta do carro, girando para a direção em que ele anda">
+        <div id="rua-mapa"></div>
+        <svg class="rua-carro" viewBox="0 0 34 44" aria-hidden="true"><path id="rua-seta" d="M17 2 L32 40 L17 31 L2 40 Z" fill="#1f9d55" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>
+      </div>
+      <p class="motorista-rodape">Vista do motorista: o mapa gira para a direção do carro; círculos = trechos de risco.
+        Mapa © colaboradores do OpenStreetMap.</p>
+    </div>
+
     <div class="grade2">
       <div class="cartao">
         <h2>Posição</h2>
@@ -512,7 +543,66 @@ function registrar(txt) {
   while ($("#log").children.length > 50) $("#log").lastChild.remove();
 }
 
+// ---------- vista do motorista (tela 2D do carro) ----------
+// Mapa escuro com o carro fixo no centro; o mapa gira para a direção em que o carro anda
+// (rumo calculado entre duas posições recebidas) e desliza entre as mensagens (1 por segundo).
+const motorista = { vel: 0, nivel: "verde", trecho: null };
+const COR_SETA = { verde: "#1f9d55", amarelo: "#f2b705", vermelho: "#e53935" };
+function atualizarMotorista() {
+  const n = motorista.nivel, t = motorista.trecho;
+  const [titulo, sub] = n === "vermelho" ? [`Reduza: ${t ? partes(t)[0] : "trecho de risco"}`, t ? `velocidade segura ${t.vel_segura} km/h` : "acima da velocidade segura"]
+    : n === "amarelo" ? [`Trecho de risco: ${t ? partes(t)[0] : "atenção"}`, t ? `mantenha até ${t.vel_segura} km/h` : "atenção redobrada"]
+    : ["Via livre", "fora de trecho de risco"];
+  const f = $("#mo-faixa");
+  f.className = "motorista-faixa " + n;
+  f.replaceChildren(titulo, Object.assign(document.createElement("small"), { textContent: sub }));
+  $("#rua-seta").setAttribute("fill", COR_SETA[n] || COR_SETA.verde);
+}
+
+let mapaRua = null;
+const nav = { de: null, para: null, t0: 0, rumo: 0, rumoAlvo: 0 };
+function rumoGraus(a, b) {  // 0 = norte, 90 = leste
+  const r = Math.PI / 180, dLon = (b[1] - a[1]) * r;
+  const y = Math.sin(dLon) * Math.cos(b[0] * r);
+  const x = Math.cos(a[0] * r) * Math.sin(b[0] * r) - Math.sin(a[0] * r) * Math.cos(b[0] * r) * Math.cos(dLon);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+function iniciarMapaRua() {
+  const caixa = document.querySelector(".rua");
+  if (!caixa.clientWidth) return;
+  const lado = Math.ceil(Math.hypot(caixa.clientWidth, caixa.clientHeight));  // cobre os cantos ao girar
+  Object.assign($("#rua-mapa").style, { width: lado + "px", height: lado + "px", marginLeft: -lado / 2 + "px", marginTop: -lado / 2 + "px" });
+  if (mapaRua) return mapaRua.invalidateSize();
+  mapaRua = L.map("rua-mapa", { zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false,
+                                doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false })
+    .setView(nav.para || [-8.055, -34.897], 17);
+  tiles().addTo(mapaRua);  // mesmo OpenStreetMap do resto do painel, escurecido no CSS (.rua)
+  trechos.forEach(t => L.circle([t.lat, t.lon], { radius: t.raio_m, color: COR[t.risco], weight: 2, fillOpacity: .18 }).addTo(mapaRua));
+}
+function moverMotorista(lat, lon) {
+  const agora = performance.now(), aqui = posAtual(agora) || [lat, lon];
+  if (nav.para && Math.hypot(lat - nav.para[0], lon - nav.para[1]) > 2e-6) nav.rumoAlvo = rumoGraus(nav.para, [lat, lon]);
+  nav.de = aqui; nav.para = [lat, lon]; nav.t0 = agora;
+}
+function posAtual(agora) {
+  if (!nav.para) return null;
+  const k = Math.min(1, (agora - nav.t0) / 1000);
+  return [nav.de[0] + (nav.para[0] - nav.de[0]) * k, nav.de[1] + (nav.para[1] - nav.de[1]) * k];
+}
+addEventListener("resize", iniciarMapaRua);
+(function quadro() {
+  const agora = performance.now(), pos = posAtual(agora);
+  if (mapaRua && pos && document.querySelector(".rua").clientWidth) {
+    const d = ((nav.rumoAlvo - nav.rumo + 540) % 360) - 180;  // gira pelo lado mais curto
+    nav.rumo = (nav.rumo + d * 0.08 + 360) % 360;
+    mapaRua.setView(pos, mapaRua.getZoom(), { animate: false });
+    $("#rua-mapa").style.transform = `rotate(${-nav.rumo}deg)`;
+  }
+  requestAnimationFrame(quadro);
+})();
+
 function mostrarNivel(nivel, modulo) {
+  motorista.nivel = nivel; atualizarMotorista();
   document.querySelectorAll(".semaforo i").forEach(i => i.classList.toggle("on", i.classList.contains(nivel)));
   $("#m-nivel").textContent = nivel || "aguardando";
   if (nivel && ultimoNivel[modulo] !== nivel) registrar(`${modulo}: alerta ${nivel}`);
@@ -533,15 +623,17 @@ function aoReceber(topico, buf) {
   if (tipo !== "telemetria") return;
 
   const simulado = modulo === "wokwi-g3" || m.fonte_vel === "sim";
-  if (Number.isFinite(+m.vel)) $("#m-vel").textContent = Math.round(+m.vel);
+  if (Number.isFinite(+m.vel)) { $("#m-vel").textContent = $("#mo-vel").textContent = Math.round(+m.vel); motorista.vel = Math.max(0, +m.vel); }
   $("#m-fonte").innerHTML = `km/h · ${esc(m.fonte_vel || "potenciômetro")}` + (simulado ? ' <span class="etiqueta tag-sim">simulado</span>' : "");
   const t = trechos.find(x => x.id === m.trecho);
+  motorista.trecho = t || null; atualizarMotorista();
   $("#m-trecho").textContent = t ? partes(t)[0] : (m.zona ? "zona de teste" : "–");
   $("#m-trecho-sub").textContent = t ? partes(t)[1] : (m.zona ? "zona fixa do sketch Wokwi" : "fora de trecho de risco");
   $("#m-segura").textContent = t ? t.vel_segura : (m.zona ? 40 : "–");
   $("#m-ultima").textContent = new Date().toLocaleTimeString("pt-BR");
   $("#m-modulo").textContent = modulo;
   const lat = +m.lat, lon = +m.lon;
+  if (Number.isFinite(lat) && Number.isFinite(lon) && m.lat !== null) moverMotorista(lat, lon);
   if (mapaMod && Number.isFinite(lat) && Number.isFinite(lon) && m.lat !== null) {
     if (!marcaMod) marcaMod = L.circleMarker([lat, lon], { radius: 8, color: "#fff", weight: 2, fillColor: "#1c5cab", fillOpacity: 1 }).addTo(mapaMod);
     marcaMod.setLatLng([lat, lon]);
@@ -576,7 +668,7 @@ function rota() {
     ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   if (visao === "mapa") setTimeout(() => mapa.invalidateSize());
   if (visao === "trecho") renderTrecho(id);
-  if (visao === "modulo") { iniciarMapaModulo(); if (!cliente) conectar(); }
+  if (visao === "modulo") { iniciarMapaModulo(); iniciarMapaRua(); if (!cliente) conectar(); }
   window.scrollTo(0, 0);
 }
 window.addEventListener("hashchange", rota);
